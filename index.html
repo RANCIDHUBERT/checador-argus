@@ -1677,10 +1677,7 @@
         showToast('Acceso Correcto', `Bienvenido(a) ${empObj.name}. Sesión iniciada.`, 'success');
       }
       
-      selectedEmployeeId = empObj.id;
-      const searchInput = document.getElementById('employee-search-input');
-      if (searchInput) searchInput.value = `${empObj.name} (${empObj.id})`;
-      onSelectEmployee();
+      fijarColaboradorSesionActiva(empObj);
 
       if (passInput) passInput.value = '';
       if (empPinInput) empPinInput.value = '';
@@ -1696,6 +1693,10 @@
         adminUidVerificado = null;
         document.getElementById('admin-section').classList.add('hidden');
         document.getElementById('btn-admin-text').innerText = 'Modo Administrador';
+        selectedEmployeeId = '';
+        liberarColaboradorSesionActiva();
+        const sInp = document.getElementById('employee-search-input');
+        if (sInp) sInp.value = '';
         document.getElementById('company-login-overlay').classList.remove('hidden');
         showToast('Sesión Cerrada', 'Aplicación bloqueada correctamente.', 'info');
       }
@@ -2401,6 +2402,7 @@
     }
 
     function toggleEmployeeCombobox() {
+      if (activeLoggedInEmp && !isAdminActive) return;
       const dropdown = document.getElementById('employee-dropdown-list');
       if (dropdown) {
         if (dropdown.classList.contains('hidden')) {
@@ -2412,6 +2414,10 @@
     }
 
     function filterEmployeeCombobox() {
+      if (activeLoggedInEmp && !isAdminActive) {
+        fijarColaboradorSesionActiva(activeLoggedInEmp);
+        return;
+      }
       const inputVal = document.getElementById('employee-search-input')?.value || '';
       if (selectedEmployeeId) {
         const empActual = empleados.find(e => e.id === selectedEmployeeId);
@@ -2423,6 +2429,44 @@
       const exacto = !selectedEmployeeId && empleados.find(e => `${e.name} (${e.id})`.toLowerCase() === inputVal.trim().toLowerCase());
       if (exacto) { selectEmployeeFromCombobox(exacto.id); return; }
       openEmployeeCombobox();
+    }
+
+    function fijarColaboradorSesionActiva(empObj) {
+      if (!empObj || isAdminActive) return;
+      selectedEmployeeId = empObj.id;
+      const searchInput = document.getElementById('employee-search-input');
+      const dropdownBtn = document.querySelector('#employee-combobox-wrapper button[type="button"]');
+      if (searchInput) {
+        searchInput.value = `${empObj.name} (${empObj.id})`;
+        searchInput.readOnly = true;
+        searchInput.classList.add('opacity-90', 'cursor-default');
+      }
+      if (dropdownBtn) {
+        dropdownBtn.classList.add('hidden');
+      }
+      closeEmployeeCombobox();
+      onSelectEmployee(true);
+      const pinContainer = document.getElementById('pin-input-container');
+      const pinInput = document.getElementById('employee-pin-input');
+      if (pinInput && empObj.pin) {
+        pinInput.value = empObj.pin;
+      }
+      if (pinContainer) {
+        pinContainer.classList.add('hidden');
+      }
+      checkCanSubmit();
+    }
+
+    function liberarColaboradorSesionActiva() {
+      const searchInput = document.getElementById('employee-search-input');
+      const dropdownBtn = document.querySelector('#employee-combobox-wrapper button[type="button"]');
+      if (searchInput) {
+        searchInput.readOnly = false;
+        searchInput.classList.remove('opacity-90', 'cursor-default');
+      }
+      if (dropdownBtn) {
+        dropdownBtn.classList.remove('hidden');
+      }
     }
 
     function selectEmployeeFromCombobox(empId) {
@@ -2506,7 +2550,12 @@
             </div>
           </div>
         `;
-        pinContainer.classList.remove('hidden');
+        if (activeLoggedInEmp && activeLoggedInEmp.id === emp.id && !isAdminActive) {
+          if (pinInput && emp.pin) pinInput.value = emp.pin;
+          pinContainer.classList.add('hidden');
+        } else {
+          pinContainer.classList.remove('hidden');
+        }
         if (window.lucide) lucide.createIcons();
       }
       actualizarEstadoBotonesEventos();
@@ -2555,7 +2604,10 @@
     function checkCanSubmit() {
       const btn = document.getElementById('btn-submit-checkin');
       if (!btn) return;
-      const pinVal = document.getElementById('employee-pin-input')?.value || '';
+      let pinVal = document.getElementById('employee-pin-input')?.value || '';
+      if (!pinVal && activeLoggedInEmp && activeLoggedInEmp.id === selectedEmployeeId && activeLoggedInEmp.pin) {
+        pinVal = activeLoggedInEmp.pin;
+      }
       const permitido = selectedEmployeeId && selectedEventType && !validarEventoPermitidoHoy(selectedEmployeeId, selectedEventType);
 
       if (permitido && pinVal.length >= 4) {
@@ -3082,7 +3134,7 @@
         return;
       }
 
-      const pinVal = document.getElementById('employee-pin-input')?.value || '';
+      const pinVal = (document.getElementById('employee-pin-input')?.value || '') || ((activeLoggedInEmp && activeLoggedInEmp.id === emp.id && activeLoggedInEmp.pin) ? activeLoggedInEmp.pin : '');
 
       if (emp.pin && pinVal !== emp.pin) {
         showToast('PIN Incorrecto', 'El PIN de empleado ingresado no coincide.', 'error');
@@ -3231,15 +3283,18 @@
         mostrarModalMotivacion(selectedEventType, emp);
 
         selectedEventType = '';
-        selectedEmployeeId = '';
-
-        document.getElementById('employee-search-input').value = '';
-        document.getElementById('employee-pin-input').value = '';
-        document.getElementById('pin-input-container').classList.add('hidden');
         document.querySelectorAll('.event-btn').forEach(b => b.classList.remove('border-blue-500', 'bg-slate-700/80', 'ring-2', 'ring-blue-500/50'));
-        
         renderEmployeeSelect();
-        onSelectEmployee();
+        if (activeLoggedInEmp && !isAdminActive) {
+          fijarColaboradorSesionActiva(activeLoggedInEmp);
+        } else {
+          selectedEmployeeId = '';
+          liberarColaboradorSesionActiva();
+          document.getElementById('employee-search-input').value = '';
+          document.getElementById('employee-pin-input').value = '';
+          document.getElementById('pin-input-container').classList.add('hidden');
+          onSelectEmployee();
+        }
         renderHistoryTable();
         renderHoursTable();
         sincronizarColaOffline();
@@ -3287,14 +3342,18 @@
           mostrarModalMotivacion(selectedEventType, emp);
 
           selectedEventType = '';
-          selectedEmployeeId = '';
-          document.getElementById('employee-search-input').value = '';
-          document.getElementById('employee-pin-input').value = '';
-          document.getElementById('pin-input-container').classList.add('hidden');
           document.querySelectorAll('.event-btn').forEach(b => b.classList.remove('border-blue-500', 'bg-slate-700/80', 'ring-2', 'ring-blue-500/50'));
-
           renderEmployeeSelect();
-          onSelectEmployee();
+          if (activeLoggedInEmp && !isAdminActive) {
+            fijarColaboradorSesionActiva(activeLoggedInEmp);
+          } else {
+            selectedEmployeeId = '';
+            liberarColaboradorSesionActiva();
+            document.getElementById('employee-search-input').value = '';
+            document.getElementById('employee-pin-input').value = '';
+            document.getElementById('pin-input-container').classList.add('hidden');
+            onSelectEmployee();
+          }
           renderHistoryTable();
           renderHoursTable();
         } else {
