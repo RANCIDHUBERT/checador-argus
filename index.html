@@ -1661,8 +1661,8 @@
         return;
       }
 
-      const huellaOk = await validarHuellaColaborador(empObj);
-      if (!huellaOk) {
+      const resHuellaLogin = await validarHuellaColaborador(empObj);
+      if (!resHuellaLogin.ok) {
         if (empPinInput) empPinInput.value = '';
         return;
       }
@@ -2769,34 +2769,71 @@
       return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, derToRaw(new Uint8Array(r.signature)), signed);
     }
 
-    async function validarHuellaColaborador(emp) {
-      if (!(await biometriaDisponible())) {
-        return true;
+    function obtenerCredencialEquipo(emp) {
+      if (!emp) return null;
+      if (emp.credencialesPorEquipo && emp.credencialesPorEquipo[currentDeviceToken]) {
+        return emp.credencialesPorEquipo[currentDeviceToken];
+      }
+      if (emp.credId && emp.credPubKey) {
+        const equipos = obtenerEquiposAutorizados(emp);
+        if (equipos.length === 0 || equipos[0] === currentDeviceToken) {
+          return { credId: emp.credId, credPubKey: emp.credPubKey, credAlg: emp.credAlg };
+        }
+      }
+      return null;
+    }
+
+    async function validarHuellaColaborador(emp, opciones = {}) {
+      const disponible = await biometriaDisponible();
+      if (!disponible) {
+        if (opciones.avisarNoDisponible) {
+          showToast('Sin sensor biométrico', 'Este dispositivo/navegador no tiene huella o bloqueo activo; se validará con PIN y GPS.', 'info');
+        }
+        return { ok: true, verificada: false };
       }
 
       try {
-        if (emp.credId && emp.credPubKey) {
-          const ok = await verificarHuella(emp);
+        const credEquipo = obtenerCredencialEquipo(emp);
+        if (credEquipo && credEquipo.credId && credEquipo.credPubKey) {
+          const empConCred = Object.assign({}, emp, credEquipo);
+          const ok = await verificarHuella(empConCred);
           if (!ok) {
             showToast('Huella No Válida', 'No se pudo verificar tu identidad. Intenta de nuevo.', 'error');
-            return false;
+            return { ok: false, verificada: false };
           }
-          return true;
+          return { ok: true, verificada: true };
         }
 
         if (!navigator.onLine) {
-          return true;
+          return { ok: true, verificada: false };
         }
 
-        showToast('Vincula tu huella', 'Coloca tu dedo en el sensor para vincularla a este equipo.', 'info');
+        showToast('Vincula tu huella', 'Coloca tu dedo en el sensor para vincular tu huella en este celular.', 'info');
         const datos = await enrolarHuella(emp);
-        Object.assign(emp, datos);
+        const credencialesPorEquipo = Object.assign({}, emp.credencialesPorEquipo || {});
+        credencialesPorEquipo[currentDeviceToken] = datos;
+
+        const actualizacion = {
+          credId: emp.credId || datos.credId,
+          credPubKey: emp.credPubKey || datos.credPubKey,
+          credAlg: emp.credAlg || datos.credAlg,
+          credencialesPorEquipo
+        };
+        Object.assign(emp, actualizacion);
         localStorage.setItem('checkin_employees', JSON.stringify(empleados));
+
         if (employeesRef) {
-          employeesRef.child(emp._key || emp.id.replace(/[^a-zA-Z0-9]/g, '_')).update(datos).catch(() => {});
+          await asegurarSesionAnonima();
+          try {
+            await employeesRef.child(emp._key || emp.id.replace(/[^a-zA-Z0-9]/g, '_')).update(actualizacion);
+          } catch (fbErr) {
+            console.error('Error al guardar huella en Firebase:', fbErr);
+            showToast('Huella local (revisar reglas nube)', 'La huella se validó en el teléfono, pero Firebase bloqueó guardarla: ' + mensajeErrorFirebase(fbErr), 'error');
+          }
         }
-        showToast('Huella vinculada', 'Tu huella quedó ligada a este equipo.', 'success');
-        return true;
+        renderEmployeesTable();
+        showToast('Huella vinculada', 'Tu huella quedó registrada y activa en este dispositivo.', 'success');
+        return { ok: true, verificada: true };
       } catch (err) {
         console.warn('Error biometría:', err);
         const cancelado = err && (err.name === 'NotAllowedError' || err.name === 'AbortError');
@@ -2804,7 +2841,7 @@
           ? 'Se canceló la verificación de huella o código de seguridad.'
           : 'No se pudo verificar la huella: ' + (err && err.message ? err.message : 'error desconocido');
         showToast('Huella requerida', msg, 'error');
-        return false;
+        return { ok: false, verificada: false };
       }
     }
 
@@ -3143,6 +3180,13 @@
         return;
       }
 
+      // Validar huella biométrica del colaborador si su celular/equipo cuenta con sensor
+      const resHuellaCheckin = await validarHuellaColaborador(emp);
+      if (!resHuellaCheckin.ok) {
+        checkCanSubmit();
+        return;
+      }
+
       // 2. Verificar autorización de dispositivo (hasta 2 equipos: laptop + celular, o libre para Admin)
       const equiposActuales = obtenerEquiposAutorizados(emp);
       const yaAutorizado = equiposActuales.includes(currentDeviceToken);
@@ -3317,7 +3361,7 @@
             time: ahoraLocal.toLocaleTimeString('es-MX', { hour12: true }),
             location: currentLocation ? { ...currentLocation } : { lat: 'N/A', lng: 'N/A', accuracy: 0 },
             deviceToken: currentDeviceToken,
-            huellaVerificada: true,
+            huellaVerificada: resHuellaCheckin.verificada,
             offlinePending: true,
             observaciones: (emp.turnoEntrada ? `Turno: ${emp.turnoNombre || emp.turnoEntrada}` : 'Registro en teléfono') + ' [Pendiente de sincronizar]',
             toleranciaStatus: tolResult,
@@ -3826,7 +3870,8 @@
           deviceBadge = `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-700/60 text-slate-300 border border-slate-600"><i data-lucide="smartphone" class="w-3 h-3"></i> Pendiente (0/${MAX_EQUIPOS_POR_USUARIO})</span>`;
         }
 
-        const huellaBadge = emp.credId
+        const tieneHuella = Boolean(emp.credId || (emp.credencialesPorEquipo && Object.keys(emp.credencialesPorEquipo).length > 0));
+        const huellaBadge = tieneHuella
           ? `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 ml-1.5 rounded-md text-xs font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20"><i data-lucide="fingerprint" class="w-3 h-3"></i> Huella</span>`
           : '';
 
@@ -4102,6 +4147,7 @@
           emp.credId = null;
           emp.credPubKey = null;
           emp.credAlg = null;
+          emp.credencialesPorEquipo = null;
 
           localStorage.setItem('checkin_employees', JSON.stringify(empleados));
           if (employeesRef) {
@@ -4110,7 +4156,8 @@
               registeredDeviceToken: null,
               credId: null,
               credPubKey: null,
-              credAlg: null
+              credAlg: null,
+              credencialesPorEquipo: null
             });
           }
           renderEmployeesTable();
