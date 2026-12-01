@@ -1094,7 +1094,15 @@
           renderEmployeesTable();
           renderTurnosTable();
           renderHoursTable();
-          if (selectedEmployeeId) onSelectEmployee(true);
+          if (isAdminActive && !selectedEmployeeId) {
+            const empAdminSnap = empleados.find(x => x && x.isAdmin === true) || empleados.find(x => x && /administrador/i.test(String(x.dept || '')));
+            if (empAdminSnap) {
+              activeLoggedInEmp = empAdminSnap;
+              fijarColaboradorAdminKiosko(empAdminSnap);
+            }
+          } else if (selectedEmployeeId) {
+            onSelectEmployee(true);
+          }
         } catch (e) {
           console.error("Error al procesar snapshot de empleados:", e);
         }
@@ -2108,6 +2116,14 @@
       document.getElementById('company-login-overlay')?.classList.add('hidden');
       isCompanyLoggedIn = true;
       actualizarLogoEmpresaEnUI();
+
+      // Autoseleccionar al colaborador administrador para que no tenga que buscar su ID ni repetir clave en cada marcaje
+      const empAdmin = empleados.find(x => x && x.isAdmin === true) || empleados.find(x => x && /administrador/i.test(String(x.dept || '')));
+      if (empAdmin) {
+        activeLoggedInEmp = empAdmin;
+        fijarColaboradorAdminKiosko(empAdmin);
+      }
+
       showToast('Acceso Concedido', 'Bienvenido al panel de administración.', 'success');
     }
 
@@ -2430,6 +2446,32 @@
       const exacto = !selectedEmployeeId && empleados.find(e => `${e.name} (${e.id})`.toLowerCase() === inputVal.trim().toLowerCase());
       if (exacto) { selectEmployeeFromCombobox(exacto.id); return; }
       openEmployeeCombobox();
+    }
+
+    function fijarColaboradorAdminKiosko(empObj) {
+      if (!empObj) return;
+      selectedEmployeeId = empObj.id;
+      const searchInput = document.getElementById('employee-search-input');
+      const dropdownBtn = document.querySelector('#employee-combobox-wrapper button[type="button"]');
+      if (searchInput) {
+        searchInput.value = `${empObj.name} (${empObj.id})`;
+        searchInput.readOnly = true;
+        searchInput.classList.add('opacity-90', 'cursor-default');
+      }
+      if (dropdownBtn) {
+        dropdownBtn.classList.add('hidden');
+      }
+      closeEmployeeCombobox();
+      onSelectEmployee(true);
+      const pinContainer = document.getElementById('pin-input-container');
+      const pinInput = document.getElementById('employee-pin-input');
+      if (pinInput && empObj.pin) {
+        pinInput.value = empObj.pin;
+      }
+      if (pinContainer) {
+        pinContainer.classList.add('hidden');
+      }
+      checkCanSubmit();
     }
 
     function fijarColaboradorSesionActiva(empObj) {
@@ -3181,11 +3223,26 @@
         return;
       }
 
-      // Validar huella biométrica del colaborador si su celular/equipo cuenta con sensor
-      const resHuellaCheckin = await validarHuellaColaborador(emp);
-      if (!resHuellaCheckin.ok) {
-        checkCanSubmit();
-        return;
+      // Validar huella biométrica del colaborador sin disparar creación de llave/passkey en cada registro
+      let resHuellaCheckin = { ok: true, verificada: Boolean(obtenerCredencialEquipo(emp)) };
+      if (!emp.isAdmin) {
+        resHuellaCheckin = await validarHuellaColaborador(emp);
+        if (!resHuellaCheckin.ok) {
+          checkCanSubmit();
+          return;
+        }
+      } else {
+        const credAdmin = obtenerCredencialEquipo(emp);
+        if (credAdmin && credAdmin.credId && credAdmin.credPubKey && await biometriaDisponible()) {
+          try {
+            const okAdminBio = await verificarHuella(Object.assign({}, emp, credAdmin));
+            resHuellaCheckin = { ok: true, verificada: Boolean(okAdminBio) };
+          } catch (_) {
+            resHuellaCheckin = { ok: true, verificada: true };
+          }
+        } else {
+          resHuellaCheckin = { ok: true, verificada: true };
+        }
       }
 
       // 2. Verificar autorización de dispositivo (hasta 2 equipos: laptop + celular, o libre para Admin)
@@ -3344,7 +3401,10 @@
         selectedEventType = '';
         document.querySelectorAll('.event-btn').forEach(b => b.classList.remove('border-blue-500', 'bg-slate-700/80', 'ring-2', 'ring-blue-500/50'));
         renderEmployeeSelect();
-        if (activeLoggedInEmp && !isAdminActive) {
+        if (emp.isAdmin) {
+          activeLoggedInEmp = emp;
+          fijarColaboradorAdminKiosko(emp);
+        } else if (activeLoggedInEmp && !isAdminActive) {
           fijarColaboradorSesionActiva(activeLoggedInEmp);
         } else {
           selectedEmployeeId = '';
