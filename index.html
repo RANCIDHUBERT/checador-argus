@@ -1210,9 +1210,17 @@
     // =====================================================================
     const SECUENCIA_JORNADA = ['Entrada', 'Salida Comer', 'Regreso Comer', 'Salida'];
 
+    function formatoFechaLocal(fechaObj) {
+      const f = fechaObj instanceof Date ? fechaObj : new Date(fechaObj);
+      const y = f.getFullYear();
+      const m = String(f.getMonth() + 1).padStart(2, '0');
+      const d = String(f.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
     function obtenerEventosRegistradosHoy(empId) {
       if (!empId) return new Set();
-      const hoyStr = obtenerHoraActualCorregida().toISOString().split('T')[0];
+      const hoyStr = formatoFechaLocal(obtenerHoraActualCorregida());
       const completados = new Set();
 
       historial.forEach(item => {
@@ -1377,7 +1385,7 @@
       seguro(actualizarIndicadorPendientes);
 
       const poneFechaFalta = () => seguro(() => {
-        const hoyStr = obtenerHoraActualCorregida().toISOString().split('T')[0];
+        const hoyStr = formatoFechaLocal(obtenerHoraActualCorregida());
         const fechaFaltaEl = document.getElementById('falta-date-input');
         if (fechaFaltaEl) fechaFaltaEl.value = hoyStr;
         const fechaFinEl = document.getElementById('falta-date-end-input');
@@ -2799,7 +2807,7 @@
         }
       });
 
-      const hoyStr = obtenerHoraActualCorregida().toISOString().split('T')[0];
+      const hoyStr = formatoFechaLocal(obtenerHoraActualCorregida());
       if (entradaActual && fechaStr === hoyStr) {
         totalMsEfectivo += (obtenerHoraActualCorregida().getTime() - entradaActual);
       }
@@ -2815,7 +2823,7 @@
       if (marcasDelEmpleado.length === 0) return { texto: 'Sin marcas', badge: 'bg-slate-700/50 text-slate-400 border-slate-600' };
 
       const ultimaMarca = marcasDelEmpleado[0];
-      const hoyStr = obtenerHoraActualCorregida().toISOString().split('T')[0];
+      const hoyStr = formatoFechaLocal(obtenerHoraActualCorregida());
 
       if (ultimaMarca.date !== hoyStr) {
         return { texto: 'Fuera de Turno', badge: 'bg-slate-700/50 text-slate-400 border-slate-600' };
@@ -2845,7 +2853,7 @@
     }
 
     function calcularResumenHorasEmpleado(empId) {
-      const hoyStr = obtenerHoraActualCorregida().toISOString().split('T')[0];
+      const hoyStr = formatoFechaLocal(obtenerHoraActualCorregida());
       const msHoy = calcularHorasTrabajadasPorDia(empId, hoyStr);
 
       const { inicioSemana, finSemana } = obtenerLimitesSemanaActual();
@@ -3098,20 +3106,19 @@
         return;
       }
 
-      actualizarTextoGPS("Obteniendo ubicación GPS...");
-
       let posObtenida = null;
-      const ubicacionFresca = currentLocation && currentLocation.capturedAt && (Date.now() - currentLocation.capturedAt) < 60000;
+      const ubicacionFresca = currentLocation && currentLocation.capturedAt && (Date.now() - currentLocation.capturedAt) < 180000;
       if (!ubicacionFresca && window.isSecureContext && navigator.geolocation) {
+        actualizarTextoGPS("Obteniendo ubicación GPS...");
         const pedirGPS = (opts) => new Promise((resolve, reject) => {
           navigator.geolocation.getCurrentPosition(resolve, reject, opts);
         });
         try {
-          posObtenida = await pedirGPS({ enableHighAccuracy: true, timeout: 7000, maximumAge: 30000 });
+          posObtenida = await pedirGPS({ enableHighAccuracy: true, timeout: 2500, maximumAge: 60000 });
         } catch (err) {
           ultimoErrorGPS = err.code;
           try {
-            posObtenida = await pedirGPS({ enableHighAccuracy: false, timeout: 5000, maximumAge: 120000 });
+            posObtenida = await pedirGPS({ enableHighAccuracy: false, timeout: 2000, maximumAge: 180000 });
           } catch (err2) {
             console.warn("Error al capturar GPS en el botón:", err2);
             ultimoErrorGPS = err2.code;
@@ -3128,7 +3135,7 @@
         };
         actualizarTextoGPS(`<span class="text-emerald-400 font-semibold">GPS Listo:</span> ${currentLocation.lat}, ${currentLocation.lng} (±${currentLocation.accuracy}m)`);
       } else {
-        const lecturaReciente = currentLocation && currentLocation.capturedAt && (Date.now() - currentLocation.capturedAt) < 120000;
+        const lecturaReciente = currentLocation && currentLocation.capturedAt && (Date.now() - currentLocation.capturedAt) < 300000;
         if (!lecturaReciente) {
           currentLocation = null;
           const msg = mensajeErrorGPS();
@@ -3167,7 +3174,7 @@
         realDeviceToken: currentDeviceToken,
         location: currentLocation ? { ...currentLocation } : { lat: 'N/A', lng: 'N/A', accuracy: 0 },
         offlineTimestamp: ahoraLocal.getTime(),
-        offlineDate: ahoraLocal.toISOString().split('T')[0],
+        offlineDate: formatoFechaLocal(ahoraLocal),
         offlineTime: ahoraLocal.toLocaleTimeString('es-MX', { hour12: true })
       };
 
@@ -3176,8 +3183,12 @@
           throw { code: 'functions/unavailable', message: 'Sin conexión a internet' };
         }
 
+        await asegurarSesionAnonima();
         const registrarAsistenciaSegura = firebase.functions().httpsCallable('registrarAsistenciaSegura');
-        const respuesta = await registrarAsistenciaSegura(payloadServidor);
+        const respuesta = await Promise.race([
+          registrarAsistenciaSegura(payloadServidor),
+          new Promise((_, reject) => setTimeout(() => reject({ code: 'functions/deadline-exceeded', message: 'Tiempo de espera agotado al enviar' }), 6000))
+        ]);
 
         const record = respuesta.data.record;
         let tolResult = (record && record.toleranciaStatus) || { retardo: false, minutosDelay: 0, statusLabel: 'N/A' };
@@ -3234,7 +3245,7 @@
         sincronizarColaOffline();
       } catch (error) {
         const code = (error && error.code) || '';
-        const esFalloDeRed = !navigator.onLine || code === 'functions/internal' || code === 'functions/unavailable' || code === 'functions/deadline-exceeded' || /network|offline|fetch/i.test(error.message || '');
+        const esFalloDeRed = !navigator.onLine || ['functions/internal', 'functions/unavailable', 'functions/deadline-exceeded', 'functions/cancelled', 'functions/unknown'].includes(code) || /network|offline|fetch|timeout|agotado|failed|cors/i.test(error.message || '');
 
         if (esFalloDeRed) {
           const tolResult = selectedEventType === 'Entrada'
@@ -3247,7 +3258,7 @@
             empName: emp.name,
             empDept: emp.dept,
             eventType: selectedEventType,
-            date: ahoraLocal.toISOString().split('T')[0],
+            date: formatoFechaLocal(ahoraLocal),
             time: ahoraLocal.toLocaleTimeString('es-MX', { hour12: true }),
             location: currentLocation ? { ...currentLocation } : { lat: 'N/A', lng: 'N/A', accuracy: 0 },
             deviceToken: currentDeviceToken,
@@ -3359,7 +3370,10 @@
         };
 
         if (historyRef) {
-          historyRef.child(recordKey).set(record);
+          historyRef.child(recordKey).set(record).catch((err) => {
+            console.error('Error al guardar incidencia en Firebase:', err);
+            showToast('Error al sincronizar incidencia', mensajeErrorFirebase(err), 'error');
+          });
         }
 
         historial.unshift(record);
