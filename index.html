@@ -1059,6 +1059,7 @@
             }
           }
           programarRenderHistorial();
+          try { renderEmployeesTable(); } catch (e) {}
         } catch (e) {
           console.error("Error al procesar snapshot de historial:", e);
         }
@@ -3309,10 +3310,24 @@
 
         if (record) {
           record.deviceToken = currentDeviceToken;
+          record.huellaVerificada = resHuellaCheckin.verificada;
           if (!historial.some(h => h.id === record.id && h.empId === record.empId && h.eventType === record.eventType)) {
             historial.unshift(record);
           }
           localStorage.setItem('checkin_history', JSON.stringify(historial));
+
+          if (resHuellaCheckin.verificada && historyRef && record.id) {
+            historyRef.once('value', (snap) => {
+              const val = snap.val();
+              if (val) {
+                Object.keys(val).forEach(k => {
+                  if (val[k] && val[k].id === record.id && val[k].empId === emp.id) {
+                    historyRef.child(k).update({ huellaVerificada: true }).catch(() => {});
+                  }
+                });
+              }
+            });
+          }
         }
 
         playSuccessSound();
@@ -3870,9 +3885,11 @@
           deviceBadge = `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-700/60 text-slate-300 border border-slate-600"><i data-lucide="smartphone" class="w-3 h-3"></i> Pendiente (0/${MAX_EQUIPOS_POR_USUARIO})</span>`;
         }
 
-        const tieneHuella = Boolean(emp.credId || (emp.credencialesPorEquipo && Object.keys(emp.credencialesPorEquipo).length > 0));
+        const huellaEnHistorial = historial.some(h => h && h.empId === emp.id && h.huellaVerificada === true);
+        const numHuellas = emp.credencialesPorEquipo ? Object.keys(emp.credencialesPorEquipo).length : (emp.credId ? 1 : (huellaEnHistorial ? 1 : 0));
+        const tieneHuella = Boolean(emp.credId || numHuellas > 0 || huellaEnHistorial);
         const huellaBadge = tieneHuella
-          ? `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 ml-1.5 rounded-md text-xs font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20"><i data-lucide="fingerprint" class="w-3 h-3"></i> Huella</span>`
+          ? `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 mt-1 sm:mt-0 sm:ml-1.5 rounded-md text-xs font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30"><i data-lucide="fingerprint" class="w-3.5 h-3.5 text-sky-400"></i> Huella${numHuellas > 1 ? ' (' + numHuellas + ')' : ''}</span>`
           : '';
 
         const photoImg = emp.photo 
@@ -4014,6 +4031,7 @@
         credId: existingEmp ? (existingEmp.credId || null) : null,
         credPubKey: existingEmp ? (existingEmp.credPubKey || null) : null,
         credAlg: existingEmp ? (existingEmp.credAlg || null) : null,
+        credencialesPorEquipo: existingEmp ? (existingEmp.credencialesPorEquipo || null) : null,
         turnoNombre: existingEmp ? (existingEmp.turnoNombre || null) : null,
         turnoEntrada: existingEmp ? (existingEmp.turnoEntrada || null) : null,
         turnoSalida: existingEmp ? (existingEmp.turnoSalida || null) : null,
