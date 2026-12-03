@@ -793,7 +793,7 @@
                 <th class="p-3.5">ID</th>
                 <th class="p-3.5">Nombre</th>
                 <th class="p-3.5">Departamento</th>
-                <th class="p-3.5">Equipos (Máx. 2)</th>
+                <th class="p-3.5">Celular Exclusivo (1/1)</th>
                 <th class="p-3.5 text-right">Acciones</th>
               </tr>
             </thead>
@@ -932,7 +932,8 @@
     // =====================================================================
     const FIREBASE_URL = "https://checador-empresa-6b10a-default-rtdb.firebaseio.com/";
     const FIREBASE_API_KEY = "AIzaSyC0iIdoo9-vVZOFaBdx_8Oz9tVEfEGG1-Q";
-    const MAX_EQUIPOS_POR_USUARIO = 2; // Soporta laptop + celular por colaborador
+    const MAX_EQUIPOS_POR_USUARIO = 1; // 1 celular exclusivo por colaborador (no administrador)
+    const DEVICE_OWNER_STORAGE_KEY = 'checkin_device_owner_emp';
     let adminUidVerificado = null;
 
     let defaultFirebaseConfig = {
@@ -984,9 +985,58 @@
       return lista;
     }
 
+    function obtenerDuenioLocalCelular() {
+      try {
+        return JSON.parse(localStorage.getItem(DEVICE_OWNER_STORAGE_KEY) || 'null');
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function registrarDuenioLocalCelular(emp) {
+      if (!emp || emp.isAdmin === true) return;
+      try {
+        localStorage.setItem(DEVICE_OWNER_STORAGE_KEY, JSON.stringify({
+          empId: String(emp.id),
+          empName: String(emp.name || ''),
+          deviceToken: currentDeviceToken,
+          linkedAt: Date.now()
+        }));
+      } catch (_) {}
+    }
+
+    function limpiarDuenioLocalCelularSiCoincide(empId) {
+      const actual = obtenerDuenioLocalCelular();
+      if (actual && String(actual.empId) === String(empId)) {
+        try { localStorage.removeItem(DEVICE_OWNER_STORAGE_KEY); } catch (_) {}
+      }
+    }
+
+    function celularOcupadoPorOtroEmpleado(empActual, deviceToken) {
+      if (!empActual || empActual.isAdmin === true || !deviceToken) return null;
+      const otroEnNube = empleados.find(e =>
+        e &&
+        String(e.id) !== String(empActual.id) &&
+        e.isAdmin !== true &&
+        obtenerEquiposAutorizados(e).includes(deviceToken)
+      );
+      if (otroEnNube) {
+        return { empId: otroEnNube.id, empName: otroEnNube.name };
+      }
+      const duenioLocal = obtenerDuenioLocalCelular();
+      if (duenioLocal && String(duenioLocal.empId) !== String(empActual.id) && duenioLocal.deviceToken === deviceToken) {
+        const existeEnCatalogo = empleados.find(e => e && String(e.id) === String(duenioLocal.empId));
+        if (!existeEnCatalogo || existeEnCatalogo.isAdmin !== true) {
+          return { empId: duenioLocal.empId, empName: (existeEnCatalogo && existeEnCatalogo.name) || duenioLocal.empName || duenioLocal.empId };
+        }
+      }
+      return null;
+    }
+
     function equipoAutorizadoParaEmp(emp, deviceToken) {
       if (!emp) return false;
       if (emp.isAdmin === true) return true;
+      if (celularOcupadoPorOtroEmpleado(emp, deviceToken)) return false;
       const lista = obtenerEquiposAutorizados(emp);
       if (lista.includes(deviceToken)) return true;
       return lista.length < MAX_EQUIPOS_POR_USUARIO;
@@ -1764,6 +1814,22 @@
         return;
       }
 
+      const otroDuenio = celularOcupadoPorOtroEmpleado(empObj, currentDeviceToken);
+      if (otroDuenio) {
+        alert(`Este celular ya está registrado con huella a nombre de ${otroDuenio.empName} (${otroDuenio.empId}). No se permite registrar a otro colaborador en el mismo teléfono.`);
+        if (empPinInput) empPinInput.value = '';
+        return;
+      }
+
+      if (!empObj.isAdmin) {
+        const equiposEmp = obtenerEquiposAutorizados(empObj);
+        if (equiposEmp.length >= MAX_EQUIPOS_POR_USUARIO && !equiposEmp.includes(currentDeviceToken)) {
+          alert('Tu usuario ya tiene un celular vinculado. Solicita al administrador desvincular el equipo anterior antes de usar otro.');
+          if (empPinInput) empPinInput.value = '';
+          return;
+        }
+      }
+
       const resAcceso = await accederColaboradorServidor(empObj, ingresadoPinEmp);
       if (!resAcceso.ok) {
         if (empPinInput) empPinInput.value = '';
@@ -1771,6 +1837,9 @@
       }
       pinSesionActiva = ingresadoPinEmp;
       empObj._vinculado = resAcceso.vinculado === true;
+      if (!empObj.isAdmin) {
+        registrarDuenioLocalCelular(empObj);
+      }
 
       isCompanyLoggedIn = true;
       activeLoggedInEmp = empObj;
@@ -2658,15 +2727,18 @@
         const equipos = obtenerEquiposAutorizados(emp);
         const esteEquipoEnlazado = equipos.includes(currentDeviceToken) || Boolean(activeLoggedInEmp && activeLoggedInEmp.id === emp.id && activeLoggedInEmp._vinculado === true);
 
+        const otroDuenioCard = celularOcupadoPorOtroEmpleado(emp, currentDeviceToken);
         let statusDispositivo = '';
         if (emp.isAdmin) {
           statusDispositivo = '<span class="text-amber-300 font-semibold">🛡️ Administrador: acceso habilitado en laptop y celular</span>';
+        } else if (otroDuenioCard) {
+          statusDispositivo = `<span class="text-rose-400 font-bold">⛔ Celular bloqueado: pertenece a ${otroDuenioCard.empName} (${otroDuenioCard.empId})</span>`;
         } else if (esteEquipoEnlazado) {
-          statusDispositivo = `<span class="text-emerald-400">✓ Equipo autorizado${equipos.length ? ` (${equipos.length}/${MAX_EQUIPOS_POR_USUARIO} vinculados)` : ''}</span>`;
+          statusDispositivo = `<span class="text-emerald-400">✓ Celular exclusivo autorizado (1/1)</span>`;
         } else if (equipos.length < MAX_EQUIPOS_POR_USUARIO) {
-          statusDispositivo = `<span class="text-sky-400">+ Este equipo se vinculará al marcar (${equipos.length}/${MAX_EQUIPOS_POR_USUARIO} usados)</span>`;
+          statusDispositivo = `<span class="text-sky-400">+ Este celular se vinculará exclusivamente a tu huella al marcar</span>`;
         } else {
-          statusDispositivo = `<span class="text-rose-400 font-bold">⚠️ Límite de ${MAX_EQUIPOS_POR_USUARIO} equipos alcanzado (laptop/celular)</span>`;
+          statusDispositivo = `<span class="text-rose-400 font-bold">⚠️ Ya tienes otro celular vinculado (1/1). Pide desvincularlo al administrador.</span>`;
         }
 
         const completadosHoy = obtenerEventosRegistradosHoy(emp.id);
@@ -2752,7 +2824,9 @@
       if (!pinVal && activeLoggedInEmp && activeLoggedInEmp.id === selectedEmployeeId) {
         pinVal = activeLoggedInEmp.pin || pinDeSesion(activeLoggedInEmp.id);
       }
-      const permitido = selectedEmployeeId && selectedEventType && !validarEventoPermitidoHoy(selectedEmployeeId, selectedEventType);
+      const empCheck = empleados.find(e => e.id === selectedEmployeeId);
+      const celularLibre = !empCheck || !celularOcupadoPorOtroEmpleado(empCheck, currentDeviceToken);
+      const permitido = selectedEmployeeId && selectedEventType && celularLibre && !validarEventoPermitidoHoy(selectedEmployeeId, selectedEventType);
 
       if (permitido && pinVal.length >= 4) {
         btn.disabled = false;
@@ -2917,9 +2991,20 @@
       };
     }
 
-    // Pide al servidor qué hace falta (verificar o vincular) y obtiene la prueba de huella.
+    // Pide al servidor qué hace falta (verificar o vincular) y obtiene la prueba de huella obligatoria.
     async function prepararPruebaHuella(emp, accion, ts) {
       if (emp.isAdmin) return { ok: true, huella: null };
+
+      const otroDuenio = celularOcupadoPorOtroEmpleado(emp, currentDeviceToken);
+      if (otroDuenio) {
+        showToast(
+          'Celular ya registrado',
+          `Este equipo pertenece a ${otroDuenio.empName} (${otroDuenio.empId}). Cada empleado debe usar su propio celular.`,
+          'error'
+        );
+        return { ok: false };
+      }
+
       let modo = null;
       let credId = credIdLocal(emp.id);
       if (navigator.onLine) {
@@ -2935,28 +3020,34 @@
           if (modo === 'VINCULAR') credId = null;
         } catch (_) { /* seguimos con lo que este equipo recuerde */ }
       }
-      if (modo === 'NINGUNA') return { ok: true, huella: null };
       if (modo === 'LIMITE') {
-        showToast('Límite de 2 equipos', 'Ya tienes 2 equipos vinculados. Pide al administrador desvincular uno.', 'error');
+        showToast('Celular no autorizado', 'Ya tienes un celular vinculado. Pide al administrador desvincular el anterior.', 'error');
         return { ok: false };
       }
-      if (!(await biometriaDisponible())) return { ok: true, huella: null, sinBiometria: true };
+      if (!(await biometriaDisponible())) {
+        showToast(
+          'Huella no disponible',
+          'Este navegador o dispositivo no tiene huella/biometría activa. Abre la app en Chrome móvil con bloqueo biométrico habilitado.',
+          'error'
+        );
+        return { ok: false };
+      }
       try {
         if (credId) {
-          showToast('Verifica tu huella', 'Usa tu huella o el bloqueo de pantalla para confirmar que eres tú.', 'info');
+          showToast('Verifica tu huella', 'Coloca tu huella registrada para confirmar tu identidad.', 'info');
           return { ok: true, huella: await firmarConHuella(emp, accion, ts, credId) };
         }
         if (!navigator.onLine) {
-          showToast('Conéctate a internet', 'La primera vez necesitas internet para vincular tu huella en este celular.', 'error');
+          showToast('Conéctate a internet', 'La primera vez necesitas internet para vincular tu huella y este celular.', 'error');
           return { ok: false };
         }
-        showToast('Vincula tu huella', 'Coloca tu dedo en el sensor para vincular tu huella en este celular.', 'info');
+        showToast('Vincula tu huella', 'Coloca tu dedo en el sensor para registrar tu huella exclusiva en este celular.', 'info');
         return { ok: true, huella: await enrolarConHuella(emp, accion, ts) };
       } catch (err) {
         console.warn('Error biometría:', err);
         const cancelado = err && (err.name === 'NotAllowedError' || err.name === 'AbortError');
         showToast('Huella requerida', cancelado
-          ? 'Se canceló la verificación de huella o código de seguridad.'
+          ? 'Se canceló la verificación de huella. No se registró el movimiento.'
           : 'No se pudo verificar la huella: ' + (err && err.message ? err.message : 'error desconocido'), 'error');
         return { ok: false };
       }
@@ -2977,7 +3068,11 @@
         return { ok: false };
       }
       const credId = credIdLocal(emp.id);
-      if (credId && await biometriaDisponible()) {
+      if (!emp.isAdmin) {
+        if (!credId || !(await biometriaDisponible())) {
+          showToast('Huella requerida', 'Este celular aún no tiene una huella vinculada para entrar sin conexión.', 'error');
+          return { ok: false };
+        }
         try {
           await firmarConHuella(emp, 'login', Date.now(), credId);
         } catch (err) {
@@ -3372,17 +3467,39 @@
         resHuellaCheckin = { ok: true, verificada: true };
       }
 
-      // 2. Verificar autorización de dispositivo (hasta 2 equipos: laptop + celular, o libre para Admin)
+      // 2. Verificar que este celular no pertenezca a otro empleado y que este empleado no tenga otro celular
+      const otroDuenioReg = celularOcupadoPorOtroEmpleado(emp, currentDeviceToken);
+      if (otroDuenioReg) {
+        showToast(
+          'Celular bloqueado',
+          `Este celular ya está vinculado a ${otroDuenioReg.empName} (${otroDuenioReg.empId}). No puedes registrar otro empleado aquí.`,
+          'error'
+        );
+        document.getElementById('employee-pin-input').value = '';
+        checkCanSubmit();
+        return;
+      }
+
       const equiposActuales = obtenerEquiposAutorizados(emp);
       const yaAutorizado = equiposActuales.includes(currentDeviceToken);
 
       if (!emp.isAdmin && !yaAutorizado && equiposActuales.length >= MAX_EQUIPOS_POR_USUARIO) {
         showToast(
-          'Límite de 2 dispositivos',
-          'Ya tienes 2 equipos registrados (laptop y celular). Pide al administrador desvincular uno.',
+          'Celular no autorizado',
+          'Tu cuenta ya tiene otro celular registrado. Solicita al administrador desvincularlo.',
           'error'
         );
         document.getElementById('employee-pin-input').value = '';
+        checkCanSubmit();
+        return;
+      }
+
+      if (!emp.isAdmin && !resHuellaCheckin.verificada) {
+        showToast(
+          'Huella requerida',
+          'Debes validar tu huella biométrica para completar el registro.',
+          'error'
+        );
         checkCanSubmit();
         return;
       }
@@ -3462,6 +3579,7 @@
         ]);
 
         if (pruebaHuella.huella && pruebaHuella.huella.tipo === 'enroll') guardarCredIdLocal(emp.id, pruebaHuella.huella.credId);
+        if (!emp.isAdmin) registrarDuenioLocalCelular(emp);
         const record = respuesta.data.record;
         let tolResult = (record && record.toleranciaStatus) || { retardo: false, minutosDelay: 0, statusLabel: 'N/A' };
 
@@ -4358,6 +4476,7 @@
           emp.credPubKey = null;
           emp.credAlg = null;
           emp.credencialesPorEquipo = null;
+          limpiarDuenioLocalCelularSiCoincide(empId);
 
           guardarEmpleadosLocal();
           if (db) {
