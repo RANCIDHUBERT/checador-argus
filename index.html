@@ -947,6 +947,7 @@
     let historyRef = null;
     let employeesRef = null;
     let companyConfigRef = null;
+    let secretosRef = null;
 
     try {
       if (typeof firebase !== 'undefined' && !firebase.apps.length) {
@@ -960,6 +961,7 @@
         historyRef = db.ref('historial');
         employeesRef = db.ref('empleados');
         companyConfigRef = db.ref('empresa_config');
+        secretosRef = db.ref('secretos');
       }
     } catch (err) {
       console.warn("Error en inicialización de Firebase:", err);
@@ -988,6 +990,103 @@
       const lista = obtenerEquiposAutorizados(emp);
       if (lista.includes(deviceToken)) return true;
       return lista.length < MAX_EQUIPOS_POR_USUARIO;
+    }
+
+
+    // =====================================================================
+    // DATOS SECRETOS (PIN, equipos y huellas): viven en /secretos y solo el
+    // administrador puede leerlos. Los celulares de los colaboradores NO.
+    // =====================================================================
+    const CAMPOS_SECRETOS = ['pin', 'registeredDeviceTokens', 'registeredDeviceToken', 'credId', 'credPubKey', 'credAlg', 'credencialesPorEquipo'];
+    let secretosCache = {};
+    let secretosListo = false;
+    let secretosEscuchando = false;
+    let migracionIntentada = false;
+    let pinSesionActiva = '';
+
+    function pinDeSesion(empId) {
+      return (activeLoggedInEmp && activeLoggedInEmp.id === empId && pinSesionActiva) ? pinSesionActiva : '';
+    }
+
+    function sinSecretos(lista) {
+      try {
+        return (Array.isArray(lista) ? lista : []).map((e) => {
+          if (!e || typeof e !== 'object') return e;
+          const c = Object.assign({}, e);
+          CAMPOS_SECRETOS.forEach((k) => { delete c[k]; });
+          return c;
+        });
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function guardarEmpleadosLocal() {
+      try { localStorage.setItem('checkin_employees', JSON.stringify(sinSecretos(empleados))); } catch (_) {}
+    }
+
+    function aplicarSecretosA(emp, clave) {
+      const sc = secretosCache && secretosCache[clave];
+      if (!sc || typeof sc !== 'object') return emp;
+      CAMPOS_SECRETOS.forEach((k) => { delete emp[k]; });
+      CAMPOS_SECRETOS.forEach((k) => {
+        if (sc[k] != null) emp[k] = (k === 'pin') ? String(sc[k]) : sc[k];
+      });
+      return emp;
+    }
+
+    function iniciarEscuchaSecretos() {
+      if (secretosEscuchando || !secretosRef) return;
+      secretosEscuchando = true;
+      secretosRef.on('value', (snap) => {
+        secretosCache = snap.val() || {};
+        secretosListo = true;
+        try {
+          empleados.forEach((e) => {
+            const k = e._key || String(e.id).replace(/[^a-zA-Z0-9]/g, '_');
+            aplicarSecretosA(e, k);
+            e.registeredDeviceTokens = obtenerEquiposAutorizados(e);
+            e.registeredDeviceToken = e.registeredDeviceTokens[0] || null;
+          });
+          renderEmployeesTable();
+          if (selectedEmployeeId) onSelectEmployee(true);
+        } catch (err) {
+          console.warn('Error al combinar datos seguros:', err);
+        }
+      }, (err) => {
+        console.warn('No se pudo leer /secretos:', err && err.code);
+        secretosListo = false;
+        showToast('Datos seguros', 'No se pudieron leer los datos protegidos. Revisa que las reglas nuevas de Firebase estén publicadas.', 'error');
+      });
+    }
+
+    function detenerEscuchaSecretos() {
+      try { if (secretosRef && secretosEscuchando) secretosRef.off('value'); } catch (_) {}
+      secretosEscuchando = false;
+      secretosListo = false;
+      secretosCache = {};
+      migracionIntentada = false;
+    }
+
+    // Mueve PIN/huellas/equipos de /empleados a /secretos (lo hace el servidor).
+    async function migrarSeguridadAdmin() {
+      if (migracionIntentada || !isAdminActive || !navigator.onLine) return;
+      migracionIntentada = true;
+      try {
+        const r = await firebase.functions().httpsCallable('migrarSeguridad')();
+        const n = r && r.data ? r.data.movidos : 0;
+        if (n > 0) showToast('Datos protegidos', `Se movieron ${n} colaborador(es) a una zona privada (PIN y huellas).`, 'success');
+      } catch (e) {
+        console.warn('Migración de seguridad no disponible:', e && e.code, e && e.message);
+      }
+    }
+
+    function esperarDatosSeguros() {
+      if (isAdminActive && !secretosListo) {
+        alert('Espera un momento: se están cargando los datos protegidos. Inténtalo de nuevo en unos segundos.');
+        return true;
+      }
+      return false;
     }
 
     async function asegurarSesionAnonima() {
@@ -1081,11 +1180,12 @@
                   pin: v.pin != null ? String(v.pin) : v.pin,
                   isAdmin: v.isAdmin === true
                 });
+                aplicarSecretosA(empNorm, k);
                 empNorm.registeredDeviceTokens = obtenerEquiposAutorizados(empNorm);
                 empNorm.registeredDeviceToken = empNorm.registeredDeviceTokens[0] || null;
                 return empNorm;
               });
-            localStorage.setItem('checkin_employees', JSON.stringify(empleados));
+            guardarEmpleadosLocal();
           } else {
             empleados = [];
             localStorage.removeItem('checkin_employees');
@@ -1318,7 +1418,7 @@
 
     const currentDeviceToken = obtenerDeviceToken();
 
-    let empleados = JSON.parse(localStorage.getItem('checkin_employees')) || [];
+    let empleados = sinSecretos(JSON.parse(localStorage.getItem('checkin_employees')) || []);
     let historial = (JSON.parse(localStorage.getItem('checkin_history')) || []).filter(h => h && h.eventType !== 'Login Empresa');
     localStorage.removeItem('checkin_admin_pin');
     
@@ -1664,17 +1764,13 @@
         return;
       }
 
-      if (empObj.pin && ingresadoPinEmp !== empObj.pin) {
-        alert('PIN de colaborador incorrecto.');
+      const resAcceso = await accederColaboradorServidor(empObj, ingresadoPinEmp);
+      if (!resAcceso.ok) {
         if (empPinInput) empPinInput.value = '';
         return;
       }
-
-      const resHuellaLogin = await validarHuellaColaborador(empObj);
-      if (!resHuellaLogin.ok) {
-        if (empPinInput) empPinInput.value = '';
-        return;
-      }
+      pinSesionActiva = ingresadoPinEmp;
+      empObj._vinculado = resAcceso.vinculado === true;
 
       isCompanyLoggedIn = true;
       activeLoggedInEmp = empObj;
@@ -1696,6 +1792,8 @@
 
     function cerrarSesionEmpresa() {
       if (confirm('¿Deseas cerrar la sesión de la empresa y bloquear la aplicación?')) {
+        detenerEscuchaSecretos();
+        pinSesionActiva = '';
         isCompanyLoggedIn = false;
         activeLoggedInEmp = null;
         isAdminActive = false;
@@ -2038,6 +2136,7 @@
     }
 
     async function cerrarSesionAdmin() {
+      detenerEscuchaSecretos();
       isAdminActive = false;
       adminUidVerificado = null;
       document.getElementById('admin-section').classList.add('hidden');
@@ -2111,6 +2210,8 @@
       adminUidVerificado = cred.user.uid;
       cerrarModalAdminLogin();
       isAdminActive = true;
+      iniciarEscuchaSecretos();
+      migrarSeguridadAdmin();
       document.getElementById('admin-section').classList.remove('hidden');
       document.getElementById('btn-admin-text').innerText = 'Salir de Admin';
       document.getElementById('company-login-overlay')?.classList.add('hidden');
@@ -2264,7 +2365,7 @@
           await employeesRef.child(emp._key || empId.replace(/[^a-zA-Z0-9]/g, '_')).update(updateData);
         }
         Object.assign(emp, updateData);
-        localStorage.setItem('checkin_employees', JSON.stringify(empleados));
+        guardarEmpleadosLocal();
         renderTurnosTable();
         renderHoursTable();
         actualizarBadgeHorario();
@@ -2299,7 +2400,7 @@
         delete emp.turnoEntrada;
         delete emp.turnoSalida;
         delete emp.turnoTolerancia;
-        localStorage.setItem('checkin_employees', JSON.stringify(empleados));
+        guardarEmpleadosLocal();
         renderTurnosTable();
         renderHoursTable();
         actualizarBadgeHorario();
@@ -2465,8 +2566,8 @@
       onSelectEmployee(true);
       const pinContainer = document.getElementById('pin-input-container');
       const pinInput = document.getElementById('employee-pin-input');
-      if (pinInput && empObj.pin) {
-        pinInput.value = empObj.pin;
+      if (pinInput && (empObj.pin || pinDeSesion(empObj.id))) {
+        pinInput.value = empObj.pin || pinDeSesion(empObj.id);
       }
       if (pinContainer) {
         pinContainer.classList.add('hidden');
@@ -2491,8 +2592,8 @@
       onSelectEmployee(true);
       const pinContainer = document.getElementById('pin-input-container');
       const pinInput = document.getElementById('employee-pin-input');
-      if (pinInput && empObj.pin) {
-        pinInput.value = empObj.pin;
+      if (pinInput && (empObj.pin || pinDeSesion(empObj.id))) {
+        pinInput.value = empObj.pin || pinDeSesion(empObj.id);
       }
       if (pinContainer) {
         pinContainer.classList.add('hidden');
@@ -2555,13 +2656,13 @@
       const emp = empleados.find(e => e.id === selectedEmployeeId);
       if (emp) {
         const equipos = obtenerEquiposAutorizados(emp);
-        const esteEquipoEnlazado = equipos.includes(currentDeviceToken);
+        const esteEquipoEnlazado = equipos.includes(currentDeviceToken) || Boolean(activeLoggedInEmp && activeLoggedInEmp.id === emp.id && activeLoggedInEmp._vinculado === true);
 
         let statusDispositivo = '';
         if (emp.isAdmin) {
           statusDispositivo = '<span class="text-amber-300 font-semibold">🛡️ Administrador: acceso habilitado en laptop y celular</span>';
         } else if (esteEquipoEnlazado) {
-          statusDispositivo = `<span class="text-emerald-400">✓ Equipo autorizado (${equipos.length}/${MAX_EQUIPOS_POR_USUARIO} vinculados)</span>`;
+          statusDispositivo = `<span class="text-emerald-400">✓ Equipo autorizado${equipos.length ? ` (${equipos.length}/${MAX_EQUIPOS_POR_USUARIO} vinculados)` : ''}</span>`;
         } else if (equipos.length < MAX_EQUIPOS_POR_USUARIO) {
           statusDispositivo = `<span class="text-sky-400">+ Este equipo se vinculará al marcar (${equipos.length}/${MAX_EQUIPOS_POR_USUARIO} usados)</span>`;
         } else {
@@ -2594,7 +2695,7 @@
           </div>
         `;
         if (activeLoggedInEmp && activeLoggedInEmp.id === emp.id && !isAdminActive) {
-          if (pinInput && emp.pin) pinInput.value = emp.pin;
+          if (pinInput && (emp.pin || pinDeSesion(emp.id))) pinInput.value = emp.pin || pinDeSesion(emp.id);
           pinContainer.classList.add('hidden');
         } else {
           pinContainer.classList.remove('hidden');
@@ -2648,8 +2749,8 @@
       const btn = document.getElementById('btn-submit-checkin');
       if (!btn) return;
       let pinVal = document.getElementById('employee-pin-input')?.value || '';
-      if (!pinVal && activeLoggedInEmp && activeLoggedInEmp.id === selectedEmployeeId && activeLoggedInEmp.pin) {
-        pinVal = activeLoggedInEmp.pin;
+      if (!pinVal && activeLoggedInEmp && activeLoggedInEmp.id === selectedEmployeeId) {
+        pinVal = activeLoggedInEmp.pin || pinDeSesion(activeLoggedInEmp.id);
       }
       const permitido = selectedEmployeeId && selectedEventType && !validarEventoPermitidoHoy(selectedEmployeeId, selectedEventType);
 
@@ -2746,8 +2847,48 @@
       }
     }
 
-    async function enrolarHuella(emp) {
-      const challenge = crypto.getRandomValues(new Uint8Array(32));
+    function credIdLocal(empId) {
+      try { return (JSON.parse(localStorage.getItem('checkin_cred_ids') || '{}') || {})[empId] || null; } catch (_) { return null; }
+    }
+
+    function guardarCredIdLocal(empId, credId) {
+      try {
+        const m = JSON.parse(localStorage.getItem('checkin_cred_ids') || '{}') || {};
+        m[empId] = credId;
+        localStorage.setItem('checkin_cred_ids', JSON.stringify(m));
+      } catch (_) {}
+    }
+
+    // El reto de la huella es el SHA-256 de "acción|empleado|equipo|hora":
+    // la firma queda amarrada a este registro exacto y el servidor la comprueba.
+    async function retoDe(accion, empId, ts) {
+      const texto = `${accion}|${empId}|${currentDeviceToken}|${ts}`;
+      return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto)));
+    }
+
+    async function firmarConHuella(emp, accion, ts, credId) {
+      const challenge = await retoDe(accion, emp.id, ts);
+      const assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          rpId: location.hostname,
+          allowCredentials: [{ type: 'public-key', id: b64uDecode(credId), transports: ['internal'] }],
+          userVerification: 'required',
+          timeout: 60000
+        }
+      });
+      const r = assertion.response;
+      return {
+        tipo: 'assert',
+        credId: b64uEncode(assertion.rawId),
+        clientDataJSON: b64uEncode(r.clientDataJSON),
+        authenticatorData: b64uEncode(r.authenticatorData),
+        signature: b64uEncode(r.signature)
+      };
+    }
+
+    async function enrolarConHuella(emp, accion, ts) {
+      const challenge = await retoDe(accion, emp.id, ts);
       const userId = new TextEncoder().encode(emp.id).slice(0, 64);
       const cred = await navigator.credentials.create({
         publicKey: {
@@ -2766,125 +2907,117 @@
       });
       const resp = cred.response;
       const pub = resp.getPublicKey && resp.getPublicKey();
-      const alg = resp.getPublicKeyAlgorithm ? resp.getPublicKeyAlgorithm() : -7;
       if (!pub) throw new Error('El navegador no entregó la llave pública.');
       return {
+        tipo: 'enroll',
         credId: b64uEncode(cred.rawId),
-        credPubKey: b64uEncode(pub),
-        credAlg: alg
+        publicKey: b64uEncode(pub),
+        alg: resp.getPublicKeyAlgorithm ? resp.getPublicKeyAlgorithm() : -7,
+        clientDataJSON: b64uEncode(resp.clientDataJSON)
       };
     }
 
-    async function verificarHuella(emp) {
-      const challenge = crypto.getRandomValues(new Uint8Array(32));
-      const assertion = await navigator.credentials.get({
-        publicKey: {
-          challenge,
-          rpId: location.hostname,
-          allowCredentials: [{ type: 'public-key', id: b64uDecode(emp.credId), transports: ['internal'] }],
-          userVerification: 'required',
-          timeout: 60000
-        }
-      });
-
-      const r = assertion.response;
-      if (b64uEncode(assertion.rawId) !== emp.credId) return false;
-
-      const clientData = JSON.parse(new TextDecoder().decode(r.clientDataJSON));
-      if (clientData.type !== 'webauthn.get') return false;
-      if (clientData.challenge !== b64uEncode(challenge)) return false;
-      if (clientData.origin !== location.origin) return false;
-
-      const authData = new Uint8Array(r.authenticatorData);
-      if (!(authData[32] & 0x04)) return false;
-
-      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', r.clientDataJSON));
-      const signed = new Uint8Array(authData.length + 32);
-      signed.set(authData, 0);
-      signed.set(hash, authData.length);
-
-      const spki = b64uDecode(emp.credPubKey);
-      if (emp.credAlg === -257) {
-        const key = await crypto.subtle.importKey('spki', spki, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
-        return crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, r.signature, signed);
-      }
-      const key = await crypto.subtle.importKey('spki', spki, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-      return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, derToRaw(new Uint8Array(r.signature)), signed);
-    }
-
-    function obtenerCredencialEquipo(emp) {
-      if (!emp) return null;
-      if (emp.credencialesPorEquipo && emp.credencialesPorEquipo[currentDeviceToken]) {
-        return emp.credencialesPorEquipo[currentDeviceToken];
-      }
-      if (emp.credId && emp.credPubKey) {
-        const equipos = obtenerEquiposAutorizados(emp);
-        if (equipos.length === 0 || equipos[0] === currentDeviceToken) {
-          return { credId: emp.credId, credPubKey: emp.credPubKey, credAlg: emp.credAlg };
-        }
-      }
-      return null;
-    }
-
-    async function validarHuellaColaborador(emp, opciones = {}) {
-      const disponible = await biometriaDisponible();
-      if (!disponible) {
-        if (opciones.avisarNoDisponible) {
-          showToast('Sin sensor biométrico', 'Este dispositivo/navegador no tiene huella o bloqueo activo; se validará con PIN y GPS.', 'info');
-        }
-        return { ok: true, verificada: false };
-      }
-
-      try {
-        const credEquipo = obtenerCredencialEquipo(emp);
-        if (credEquipo && credEquipo.credId && credEquipo.credPubKey) {
-          const empConCred = Object.assign({}, emp, credEquipo);
-          const ok = await verificarHuella(empConCred);
-          if (!ok) {
-            showToast('Huella No Válida', 'No se pudo verificar tu identidad. Intenta de nuevo.', 'error');
-            return { ok: false, verificada: false };
-          }
-          return { ok: true, verificada: true };
-        }
-
-        if (!navigator.onLine) {
-          return { ok: true, verificada: false };
-        }
-
-        showToast('Vincula tu huella', 'Coloca tu dedo en el sensor para vincular tu huella en este celular.', 'info');
-        const datos = await enrolarHuella(emp);
-        const credencialesPorEquipo = Object.assign({}, emp.credencialesPorEquipo || {});
-        credencialesPorEquipo[currentDeviceToken] = datos;
-
-        const actualizacion = {
-          credId: emp.credId || datos.credId,
-          credPubKey: emp.credPubKey || datos.credPubKey,
-          credAlg: emp.credAlg || datos.credAlg,
-          credencialesPorEquipo
-        };
-        Object.assign(emp, actualizacion);
-        localStorage.setItem('checkin_employees', JSON.stringify(empleados));
-
-        if (employeesRef) {
+    // Pide al servidor qué hace falta (verificar o vincular) y obtiene la prueba de huella.
+    async function prepararPruebaHuella(emp, accion, ts) {
+      if (emp.isAdmin) return { ok: true, huella: null };
+      let modo = null;
+      let credId = credIdLocal(emp.id);
+      if (navigator.onLine) {
+        try {
           await asegurarSesionAnonima();
-          try {
-            await employeesRef.child(emp._key || emp.id.replace(/[^a-zA-Z0-9]/g, '_')).update(actualizacion);
-          } catch (fbErr) {
-            console.error('Error al guardar huella en Firebase:', fbErr);
-            showToast('Huella local (revisar reglas nube)', 'La huella se validó en el teléfono, pero Firebase bloqueó guardarla: ' + mensajeErrorFirebase(fbErr), 'error');
-          }
+          const info = await Promise.race([
+            firebase.functions().httpsCallable('consultarAccesoColaborador')({ empleadoId: emp.id, realDeviceToken: currentDeviceToken }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))
+          ]);
+          const d = (info && info.data) || {};
+          modo = d.modo || null;
+          if (d.credId) { credId = d.credId; guardarCredIdLocal(emp.id, credId); }
+          if (modo === 'VINCULAR') credId = null;
+        } catch (_) { /* seguimos con lo que este equipo recuerde */ }
+      }
+      if (modo === 'NINGUNA') return { ok: true, huella: null };
+      if (modo === 'LIMITE') {
+        showToast('Límite de 2 equipos', 'Ya tienes 2 equipos vinculados. Pide al administrador desvincular uno.', 'error');
+        return { ok: false };
+      }
+      if (!(await biometriaDisponible())) return { ok: true, huella: null, sinBiometria: true };
+      try {
+        if (credId) {
+          showToast('Verifica tu huella', 'Usa tu huella o el bloqueo de pantalla para confirmar que eres tú.', 'info');
+          return { ok: true, huella: await firmarConHuella(emp, accion, ts, credId) };
         }
-        renderEmployeesTable();
-        showToast('Huella vinculada', 'Tu huella quedó registrada y activa en este dispositivo.', 'success');
-        return { ok: true, verificada: true };
+        if (!navigator.onLine) {
+          showToast('Conéctate a internet', 'La primera vez necesitas internet para vincular tu huella en este celular.', 'error');
+          return { ok: false };
+        }
+        showToast('Vincula tu huella', 'Coloca tu dedo en el sensor para vincular tu huella en este celular.', 'info');
+        return { ok: true, huella: await enrolarConHuella(emp, accion, ts) };
       } catch (err) {
         console.warn('Error biometría:', err);
         const cancelado = err && (err.name === 'NotAllowedError' || err.name === 'AbortError');
-        const msg = cancelado
+        showToast('Huella requerida', cancelado
           ? 'Se canceló la verificación de huella o código de seguridad.'
-          : 'No se pudo verificar la huella: ' + (err && err.message ? err.message : 'error desconocido');
-        showToast('Huella requerida', msg, 'error');
-        return { ok: false, verificada: false };
+          : 'No se pudo verificar la huella: ' + (err && err.message ? err.message : 'error desconocido'), 'error');
+        return { ok: false };
+      }
+    }
+
+    async function hashPinLocal(empId, pin) {
+      const datos = new TextEncoder().encode(`pinlocal|${empId}|${currentDeviceToken}|${pin}`);
+      const h = new Uint8Array(await crypto.subtle.digest('SHA-256', datos));
+      return Array.from(h).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    // Entrar sin internet: solo si este equipo ya entró antes con conexión.
+    async function accederColaboradorOffline(emp, pin) {
+      let guardado = null;
+      try { guardado = localStorage.getItem('checkin_login_hash_' + emp.id); } catch (_) {}
+      if (!guardado || guardado !== await hashPinLocal(emp.id, pin)) {
+        alert('Sin internet no se puede validar tu PIN. Conéctate una vez para entrar; después podrás hacerlo sin datos.');
+        return { ok: false };
+      }
+      const credId = credIdLocal(emp.id);
+      if (credId && await biometriaDisponible()) {
+        try {
+          await firmarConHuella(emp, 'login', Date.now(), credId);
+        } catch (err) {
+          showToast('Huella requerida', 'Se canceló la verificación de huella o código de seguridad.', 'error');
+          return { ok: false };
+        }
+      }
+      return { ok: true, vinculado: Boolean(credId) };
+    }
+
+    // Entrar como colaborador: PIN + equipo + huella, todo validado por el servidor.
+    async function accederColaboradorServidor(emp, pin) {
+      if (!navigator.onLine) return accederColaboradorOffline(emp, pin);
+      const ts = obtenerHoraActualCorregida().getTime();
+      const prueba = await prepararPruebaHuella(emp, 'login', ts);
+      if (!prueba.ok) return { ok: false };
+      try {
+        await asegurarSesionAnonima();
+        const iniciar = firebase.functions().httpsCallable('iniciarSesionColaborador');
+        const resp = await Promise.race([
+          iniciar({
+            empleadoId: emp.id,
+            pin: pin,
+            realDeviceToken: currentDeviceToken,
+            ts: ts,
+            huella: prueba.huella || null,
+            sinBiometria: prueba.sinBiometria === true
+          }),
+          new Promise((_, rej) => setTimeout(() => rej({ code: 'functions/deadline-exceeded', message: 'Tiempo de espera agotado' }), 15000))
+        ]);
+        const dat = (resp && resp.data) || {};
+        if (dat.credId) guardarCredIdLocal(emp.id, dat.credId);
+        try { localStorage.setItem('checkin_login_hash_' + emp.id, await hashPinLocal(emp.id, pin)); } catch (_) {}
+        return { ok: true, vinculado: dat.vinculado === true };
+      } catch (err) {
+        const code = (err && err.code) || '';
+        const esRed = !navigator.onLine || ['functions/internal', 'functions/unavailable', 'functions/deadline-exceeded'].includes(code) || /network|offline|fetch|timeout|agotado|failed|cors/i.test((err && err.message) || '');
+        if (esRed) return accederColaboradorOffline(emp, pin);
+        alert((err && err.message) ? err.message : 'No se pudo validar tu acceso.');
+        return { ok: false };
       }
     }
 
@@ -3214,7 +3347,7 @@
         return;
       }
 
-      const pinVal = (document.getElementById('employee-pin-input')?.value || '') || ((activeLoggedInEmp && activeLoggedInEmp.id === emp.id && activeLoggedInEmp.pin) ? activeLoggedInEmp.pin : '');
+      const pinVal = (document.getElementById('employee-pin-input')?.value || '') || ((activeLoggedInEmp && activeLoggedInEmp.id === emp.id) ? (activeLoggedInEmp.pin || pinDeSesion(emp.id)) : '');
 
       if (emp.pin && pinVal !== emp.pin) {
         showToast('PIN Incorrecto', 'El PIN de empleado ingresado no coincide.', 'error');
@@ -3223,26 +3356,20 @@
         return;
       }
 
-      // Validar huella biométrica del colaborador sin disparar creación de llave/passkey en cada registro
-      let resHuellaCheckin = { ok: true, verificada: Boolean(obtenerCredencialEquipo(emp)) };
+      // Huella verificada por el SERVIDOR: la firma queda amarrada a este registro exacto
+      const ahoraHuella = obtenerHoraActualCorregida();
+      const tsHuella = ahoraHuella.getTime();
+      let resHuellaCheckin = { ok: true, verificada: false };
+      let pruebaHuella = { ok: true, huella: null };
       if (!emp.isAdmin) {
-        resHuellaCheckin = await validarHuellaColaborador(emp);
-        if (!resHuellaCheckin.ok) {
+        pruebaHuella = await prepararPruebaHuella(emp, 'asistencia:' + selectedEventType, tsHuella);
+        if (!pruebaHuella.ok) {
           checkCanSubmit();
           return;
         }
+        resHuellaCheckin = { ok: true, verificada: Boolean(pruebaHuella.huella) };
       } else {
-        const credAdmin = obtenerCredencialEquipo(emp);
-        if (credAdmin && credAdmin.credId && credAdmin.credPubKey && await biometriaDisponible()) {
-          try {
-            const okAdminBio = await verificarHuella(Object.assign({}, emp, credAdmin));
-            resHuellaCheckin = { ok: true, verificada: Boolean(okAdminBio) };
-          } catch (_) {
-            resHuellaCheckin = { ok: true, verificada: true };
-          }
-        } else {
-          resHuellaCheckin = { ok: true, verificada: true };
-        }
+        resHuellaCheckin = { ok: true, verificada: true };
       }
 
       // 2. Verificar autorización de dispositivo (hasta 2 equipos: laptop + celular, o libre para Admin)
@@ -3300,32 +3427,22 @@
         }
       }
 
-      // Registrar este equipo si aún no estaba en la lista (hasta 2 dispositivos, o ilimitado para admin)
-      if (!yaAutorizado && (emp.isAdmin || equiposActuales.length < MAX_EQUIPOS_POR_USUARIO)) {
-        const nuevosEquipos = [...equiposActuales, currentDeviceToken];
-        emp.registeredDeviceTokens = nuevosEquipos;
-        emp.registeredDeviceToken = nuevosEquipos[0];
-        localStorage.setItem('checkin_employees', JSON.stringify(empleados));
-
-        if (employeesRef && navigator.onLine) {
-          employeesRef.child(emp._key || emp.id.replace(/[^a-zA-Z0-9]/g, '_')).update({
-            registeredDeviceTokens: nuevosEquipos,
-            registeredDeviceToken: nuevosEquipos[0]
-          }).catch(() => {});
-        }
-      }
+      // El servidor es quien vincula los equipos (el celular ya no escribe en /empleados)
 
       const tokenParaServidor = (emp.isAdmin || yaAutorizado || equiposActuales.length === 0)
         ? (emp.registeredDeviceToken || currentDeviceToken)
         : currentDeviceToken;
 
-      const ahoraLocal = obtenerHoraActualCorregida();
+      const ahoraLocal = ahoraHuella;
       const payloadServidor = {
         empleadoId: emp.id,
         tipo: selectedEventType,
         pin: pinVal,
         deviceToken: tokenParaServidor,
         realDeviceToken: currentDeviceToken,
+        v: 2,
+        huella: pruebaHuella.huella || null,
+        sinBiometria: pruebaHuella.sinBiometria === true,
         location: currentLocation ? { ...currentLocation } : { lat: 'N/A', lng: 'N/A', accuracy: 0 },
         offlineTimestamp: ahoraLocal.getTime(),
         offlineDate: formatoFechaLocal(ahoraLocal),
@@ -3344,6 +3461,7 @@
           new Promise((_, reject) => setTimeout(() => reject({ code: 'functions/deadline-exceeded', message: 'Tiempo de espera agotado al enviar' }), 6000))
         ]);
 
+        if (pruebaHuella.huella && pruebaHuella.huella.tipo === 'enroll') guardarCredIdLocal(emp.id, pruebaHuella.huella.credId);
         const record = respuesta.data.record;
         let tolResult = (record && record.toleranciaStatus) || { retardo: false, minutosDelay: 0, statusLabel: 'N/A' };
 
@@ -4075,6 +4193,7 @@
       }
 
       if (!verificarAdminFirebase()) return;
+      if (esperarDatosSeguros()) return;
 
       const existingEmp = editIndex >= 0 ? empleados[editIndex] : null;
       const equiposPrevios = existingEmp ? obtenerEquiposAutorizados(existingEmp) : [];
@@ -4103,6 +4222,14 @@
         return;
       }
 
+      const secretData = {};
+      CAMPOS_SECRETOS.forEach((c) => {
+        const v = empData[c];
+        if (v != null && !(Array.isArray(v) && v.length === 0)) secretData[c] = v;
+      });
+      const publicData = Object.assign({}, empData);
+      CAMPOS_SECRETOS.forEach((c) => { delete publicData[c]; });
+
       const newKey = id.replace(/[^a-zA-Z0-9]/g, '_');
       const oldKey = existingEmp ? (existingEmp._key || existingEmp.id.replace(/[^a-zA-Z0-9]/g, '_')) : null;
       const btn = document.getElementById('btn-save-emp');
@@ -4111,10 +4238,14 @@
 
       try {
         if (!employeesRef) throw new Error('La base de datos no está conectada.');
-        await employeesRef.child(newKey).set(empData);
+        const upd = {};
+        upd['empleados/' + newKey] = publicData;
+        upd['secretos/' + newKey] = Object.keys(secretData).length ? secretData : null;
         if (oldKey && oldKey !== newKey) {
-          await employeesRef.child(oldKey).remove();
+          upd['empleados/' + oldKey] = null;
+          upd['secretos/' + oldKey] = null;
         }
+        await db.ref().update(upd);
       } catch (err) {
         console.error('Error al guardar empleado:', err);
         showToast('No se pudo guardar', mensajeErrorFirebase(err), 'error');
@@ -4205,8 +4336,8 @@
         });
 
         const updates = {};
-        llaves.forEach(k => { updates[k] = null; });
-        await employeesRef.update(updates);
+        llaves.forEach(k => { updates['empleados/' + k] = null; updates['secretos/' + k] = null; });
+        await db.ref().update(updates);
       } catch (err) {
         console.error('Error al eliminar empleado:', err);
         showToast('No se pudo eliminar', mensajeErrorFirebase(err), 'error');
@@ -4217,6 +4348,7 @@
     }
 
     function desvincularDispositivo(empId) {
+      if (esperarDatosSeguros()) return;
       if (confirm('¿Deseas desvincular los equipos (laptop/celular) de este colaborador para que pueda asociar nuevos?')) {
         const emp = empleados.find(e => e.id === empId);
         if (emp) {
@@ -4227,16 +4359,25 @@
           emp.credAlg = null;
           emp.credencialesPorEquipo = null;
 
-          localStorage.setItem('checkin_employees', JSON.stringify(empleados));
-          if (employeesRef) {
-            employeesRef.child(emp._key || empId.replace(/[^a-zA-Z0-9]/g, '_')).update({
+          guardarEmpleadosLocal();
+          if (db) {
+            const kDes = emp._key || empId.replace(/[^a-zA-Z0-9]/g, '_');
+            db.ref('secretos/' + kDes).update({
               registeredDeviceTokens: null,
               registeredDeviceToken: null,
               credId: null,
               credPubKey: null,
               credAlg: null,
               credencialesPorEquipo: null
-            });
+            }).catch((e) => showToast('No se pudo desvincular', mensajeErrorFirebase(e), 'error'));
+            db.ref('empleados/' + kDes).update({
+              registeredDeviceTokens: null,
+              registeredDeviceToken: null,
+              credId: null,
+              credPubKey: null,
+              credAlg: null,
+              credencialesPorEquipo: null
+            }).catch(() => {});
           }
           renderEmployeesTable();
           if (selectedEmployeeId === empId) onSelectEmployee();
