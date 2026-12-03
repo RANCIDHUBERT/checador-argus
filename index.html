@@ -1393,7 +1393,7 @@
     ];
 
     // =====================================================================
-    // RESTRICCIÓN DE MARCAS DUPLICADAS Y PASOS ANTERIORES EN EL DÍA
+    // RESTRICCIÓN DE MARCAS DUPLICADAS Y SECUENCIA ESTRICTA EN EL DÍA
     // =====================================================================
     const SECUENCIA_JORNADA = ['Entrada', 'Salida Comer', 'Regreso Comer', 'Salida'];
 
@@ -1424,6 +1424,16 @@
       return completados;
     }
 
+    function obtenerSiguienteEventoEsperado(empId) {
+      const completados = obtenerEventosRegistradosHoy(empId);
+      for (let i = 0; i < SECUENCIA_JORNADA.length; i++) {
+        if (!completados.has(SECUENCIA_JORNADA[i])) {
+          return { tipo: SECUENCIA_JORNADA[i], indice: i };
+        }
+      }
+      return null;
+    }
+
     function validarEventoPermitidoHoy(empId, eventType) {
       if (!empId || !eventType) return 'Selecciona un colaborador y un evento.';
       const completados = obtenerEventosRegistradosHoy(empId);
@@ -1432,14 +1442,13 @@
         return `Ya registraste "${eventType}" el día de hoy y no puede volverse a marcar.`;
       }
 
-      const idxSolicitado = SECUENCIA_JORNADA.indexOf(eventType);
-      if (idxSolicitado > 0 && completados.size > 0) {
-        const mayorPasoHecho = Math.max(
-          ...Array.from(completados).map(ev => SECUENCIA_JORNADA.indexOf(ev))
-        );
-        if (mayorPasoHecho > idxSolicitado) {
-          return `Ya avanzaste en tu jornada (${SECUENCIA_JORNADA[mayorPasoHecho]}). No puedes volver a registrar "${eventType}".`;
-        }
+      const siguiente = obtenerSiguienteEventoEsperado(empId);
+      if (!siguiente) {
+        return 'Ya completaste todos los registros de tu jornada del día de hoy.';
+      }
+
+      if (eventType !== siguiente.tipo) {
+        return `Orden obligatorio: primero debes registrar "${siguiente.tipo}" antes de marcar "${eventType}".`;
       }
 
       return null;
@@ -1447,17 +1456,15 @@
 
     function actualizarEstadoBotonesEventos() {
       const completados = obtenerEventosRegistradosHoy(selectedEmployeeId);
-      const mayorPasoHecho = completados.size > 0
-        ? Math.max(...Array.from(completados).map(ev => SECUENCIA_JORNADA.indexOf(ev)))
-        : -1;
+      const siguiente = selectedEmployeeId ? obtenerSiguienteEventoEsperado(selectedEmployeeId) : null;
 
       SECUENCIA_JORNADA.forEach((tipo, idx) => {
         const btn = document.getElementById(`btn-event-${tipo}`);
         if (!btn) return;
 
         const yaHecho = completados.has(tipo);
-        const pasoAnteriorBloqueado = Boolean(selectedEmployeeId) && !yaHecho && idx < mayorPasoHecho;
-        const bloqueado = yaHecho || pasoAnteriorBloqueado;
+        const fueraDeTurno = Boolean(selectedEmployeeId) && !yaHecho && (!siguiente || idx !== siguiente.indice);
+        const bloqueado = yaHecho || fueraDeTurno;
 
         let badgeBloqueo = btn.querySelector('.badge-evento-bloqueado');
         if (bloqueado) {
@@ -1470,10 +1477,19 @@
 
           if (!badgeBloqueo) {
             badgeBloqueo = document.createElement('span');
-            badgeBloqueo.className = 'badge-evento-bloqueado mt-1 inline-block text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-emerald-400 border border-emerald-500/30 w-fit';
+            badgeBloqueo.className = 'badge-evento-bloqueado mt-1 inline-block text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 border w-fit';
             btn.appendChild(badgeBloqueo);
           }
-          badgeBloqueo.innerText = yaHecho ? '✓ Ya registrado hoy' : '🔒 Paso anterior';
+
+          if (yaHecho) {
+            badgeBloqueo.classList.remove('text-amber-300', 'border-amber-500/30');
+            badgeBloqueo.classList.add('text-emerald-400', 'border-emerald-500/30');
+            badgeBloqueo.innerText = '✓ Ya registrado hoy';
+          } else {
+            badgeBloqueo.classList.remove('text-emerald-400', 'border-emerald-500/30');
+            badgeBloqueo.classList.add('text-amber-300', 'border-amber-500/30');
+            badgeBloqueo.innerText = siguiente ? `🔒 Primero: ${siguiente.tipo}` : '🔒 Jornada completa';
+          }
         } else {
           btn.disabled = false;
           btn.classList.remove('opacity-45', 'cursor-not-allowed', 'pointer-events-none');
