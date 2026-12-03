@@ -1012,27 +1012,34 @@
       }
     }
 
-    function celularOcupadoPorOtroEmpleado(empActual, deviceToken) {
-      if (!empActual || empActual.isAdmin === true || !deviceToken) return null;
-      const otroEnNube = empleados.find(e =>
-        e &&
-        String(e.id) !== String(empActual.id) &&
-        e.isAdmin !== true &&
-        obtenerEquiposAutorizados(e).includes(deviceToken)
-      );
-      if (otroEnNube) {
-        return { empId: otroEnNube.id, empName: otroEnNube.name };
-      }
-      const duenioLocal = obtenerDuenioLocalCelular();
-      if (duenioLocal && String(duenioLocal.empId) !== String(empActual.id) && duenioLocal.deviceToken === deviceToken) {
-        const existeEnCatalogo = empleados.find(e => e && String(e.id) === String(duenioLocal.empId));
-        if (!existeEnCatalogo || existeEnCatalogo.isAdmin !== true) {
-          return { empId: duenioLocal.empId, empName: (existeEnCatalogo && existeEnCatalogo.name) || duenioLocal.empName || duenioLocal.empId };
-        }
-      }
-      return null;
-    }
+   function celularOcupadoPorOtroEmpleado(empActual, deviceToken) {
+  if (!empActual || !deviceToken) return null;
 
+  // 1. Verificar en la nube si este equipo ya está vinculado a otro colaborador (no admin)
+  const otroEnNube = empleados.find(e =>
+    e &&
+    String(e.id) !== String(empActual.id) &&
+    e.isAdmin !== true &&
+    obtenerEquiposAutorizados(e).includes(deviceToken)
+  );
+  if (otroEnNube) {
+    return { empId: otroEnNube.id, empName: otroEnNube.name };
+  }
+
+  // 2. Verificar en el almacenamiento local si este teléfono ya fue asignado a un empleado
+  const duenioLocal = obtenerDuenioLocalCelular();
+  if (duenioLocal && String(duenioLocal.empId) !== String(empActual.id) && duenioLocal.deviceToken === deviceToken) {
+    const existeEnCatalogo = empleados.find(e => e && String(e.id) === String(duenioLocal.empId));
+    if (!existeEnCatalogo || existeEnCatalogo.isAdmin !== true) {
+      return {
+        empId: duenioLocal.empId,
+        empName: (existeEnCatalogo && existeEnCatalogo.name) || duenioLocal.empName || duenioLocal.empId
+      };
+    }
+  }
+
+  return null;
+}
     function equipoAutorizadoParaEmp(emp, deviceToken) {
       if (!emp) return false;
       if (emp.isAdmin === true) return true;
