@@ -2860,9 +2860,7 @@ empleados = Array.from(mapaUnico.values());
           }).catch(e => { clearTimeout(t); reject(e); });
         }),
         consultarProveedorHora('https://worldtimeapi.org/api/timezone/America/Mexico_City',
-          d => d && d.datetime ? new Date(d.datetime) : null, 3500),
-        consultarProveedorHora('https://timeapi.io/api/v1/time/current/zone?timeZone=America/Mexico_City',
-          d => d && d.dateTime ? new Date(d.dateTime) : null, 3500)
+          d => d && d.datetime ? new Date(d.datetime) : null, 3500)
       ];
 
       try {
@@ -4720,17 +4718,189 @@ empleados = Array.from(mapaUnico.values());
       return firebase.functions().httpsCallable(nombre)(datos).then((r) => r.data);
     }
 
+    // =====================================================================
+    // BIOMETRÍA WEBAUTHN (HUELLA / BLOQUEO DE PANTALLA) COMPATIBLE CON CLOUD FUNCTIONS
+    // =====================================================================
+    function bytesToBase64Url(buf) {
+      const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    }
+
+    function base64UrlToBytes(b64url) {
+      const b64 = String(b64url).replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+      const bin = atob(b64 + pad);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+
+    async function sha256Bytes(texto) {
+      const enc = new TextEncoder().encode(String(texto));
+      const hash = await crypto.subtle.digest('SHA-256', enc);
+      return new Uint8Array(hash);
+    }
+
+    async function soportaBiometriaPlataforma() {
+      if (!window.isSecureContext || !window.PublicKeyCredential || !navigator.credentials) return false;
+      try {
+        if (typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
+          return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function enrolarHuellaWebAuthn(empObj, accion, tsHuella) {
+      const canonico = `${accion}|${empObj.id}|${currentDeviceToken}|${tsHuella}`;
+      const challenge = await sha256Bytes(canonico);
+      const userIdBytes = await sha256Bytes(`emp:${empObj.id}:${currentDeviceToken}`);
+      const rpId = window.location.hostname || 'rancidhubert.github.io';
+
+      const cred = await navigator.credentials.create({
+        publicKey: {
+          challenge,
+          rp: { name: 'HUBERT CHECKIN PRO', id: rpId },
+          user: {
+            id: userIdBytes,
+            name: String(empObj.id),
+            displayName: String(empObj.name || empObj.id)
+          },
+          pubKeyCredParams: [
+            { type: 'public-key', alg: -7 },
+            { type: 'public-key', alg: -257 }
+          ],
+          authenticatorSelection: {
+            authenticatorAttachment: 'platform',
+            userVerification: 'required',
+            residentKey: 'preferred'
+          },
+          timeout: 60000,
+          attestation: 'none'
+        }
+      });
+
+      if (!cred || !cred.response) {
+        throw new Error('No se recibió respuesta del sensor biométrico.');
+      }
+      const spki = typeof cred.response.getPublicKey === 'function' ? cred.response.getPublicKey() : null;
+      const alg = typeof cred.response.getPublicKeyAlgorithm === 'function' ? cred.response.getPublicKeyAlgorithm() : -7;
+      if (!spki) {
+        throw new Error('Este navegador no expone la llave pública biométrica. Usa Google Chrome o Safari actualizado.');
+      }
+
+      return {
+        tipo: 'enroll',
+        credId: bytesToBase64Url(cred.rawId),
+        publicKey: bytesToBase64Url(spki),
+        alg: alg || -7,
+        clientDataJSON: bytesToBase64Url(cred.response.clientDataJSON)
+      };
+    }
+
+    async function verificarHuellaWebAuthn(empObj, credIdB64Url, accion, tsHuella) {
+      const canonico = `${accion}|${empObj.id}|${currentDeviceToken}|${tsHuella}`;
+      const challenge = await sha256Bytes(canonico);
+      const rpId = window.location.hostname || 'rancidhubert.github.io';
+
+      const assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          rpId,
+          allowCredentials: [{
+            id: base64UrlToBytes(credIdB64Url),
+            type: 'public-key',
+            transports: ['internal']
+          }],
+          userVerification: 'required',
+          timeout: 60000
+        }
+      });
+
+      if (!assertion || !assertion.response) {
+        throw new Error('No se pudo verificar la huella.');
+      }
+
+      return {
+        tipo: 'assert',
+        credId: bytesToBase64Url(assertion.rawId),
+        clientDataJSON: bytesToBase64Url(assertion.response.clientDataJSON),
+        authenticatorData: bytesToBase64Url(assertion.response.authenticatorData),
+        signature: bytesToBase64Url(assertion.response.signature)
+      };
+    }
+
+    async function prepararPayloadBiometrico(empObj, accion, tsHuella) {
+      if (empObj.isAdmin === true) {
+        return { ok: true, huella: null, sinBiometria: false };
+      }
+      const tieneBio = await soportaBiometriaPlataforma();
+      if (!tieneBio) {
+        return { ok: true, huella: null, sinBiometria: true };
+      }
+
+      let estado;
+      try {
+        estado = await llamarFuncion('consultarAccesoColaborador', {
+          empleadoId: String(empObj.id),
+          realDeviceToken: currentDeviceToken
+        });
+      } catch (err) {
+        alert(mensajeErrorFirebase(err));
+        return { ok: false };
+      }
+
+      if (!estado || estado.modo === 'NINGUNA') {
+        return { ok: true, huella: null, sinBiometria: false };
+      }
+      if (estado.modo === 'LIMITE') {
+        alert('Tu usuario ya tiene un celular vinculado. Solicita al administrador desvincular el equipo anterior antes de usar otro.');
+        return { ok: false };
+      }
+
+      try {
+        if (estado.modo === 'VERIFICAR' && estado.credId) {
+          const huella = await verificarHuellaWebAuthn(empObj, estado.credId, accion, tsHuella);
+          return { ok: true, huella, sinBiometria: false };
+        }
+        const huella = await enrolarHuellaWebAuthn(empObj, accion, tsHuella);
+        return { ok: true, huella, sinBiometria: false };
+      } catch (bioErr) {
+        console.warn('Error/Cancelación WebAuthn:', bioErr);
+        if (bioErr && bioErr.name === 'NotAllowedError') {
+          alert('Verificación de huella cancelada o agotada. Inténtalo de nuevo y coloca tu huella o desbloqueo de pantalla.');
+        } else {
+          alert((bioErr && bioErr.message) || 'No se pudo completar la lectura de huella en este celular.');
+        }
+        return { ok: false };
+      }
+    }
+
     async function accederColaboradorServidor(empObj, pin) {
       if (!navigator.onLine) {
         alert('Conéctate a internet para iniciar sesión por primera vez.');
         return { ok: false };
       }
       await asegurarSesionAnonima();
+
+      const tsLogin = Date.now();
+      const bio = await prepararPayloadBiometrico(empObj, 'login', tsLogin);
+      if (!bio.ok) return { ok: false };
+
       try {
         const res = await llamarFuncion('accederColaborador', {
-          empId: empObj.id,
+          empleadoId: String(empObj.id),
+          empId: String(empObj.id),
           pin: String(pin),
-          deviceToken: currentDeviceToken
+          realDeviceToken: currentDeviceToken,
+          deviceToken: currentDeviceToken,
+          ts: tsLogin,
+          huella: bio.huella,
+          sinBiometria: bio.sinBiometria
         });
         if (!res || res.ok !== true) {
           alert((res && res.error) || 'PIN incorrecto.');
@@ -4738,7 +4908,7 @@ empleados = Array.from(mapaUnico.values());
         }
         return { ok: true, vinculado: res.vinculado === true };
       } catch (err) {
-        console.error('Error al verificar PIN:', err);
+        console.error('Error al verificar acceso:', err);
         alert(mensajeErrorFirebase(err));
         return { ok: false };
       }
@@ -4793,6 +4963,7 @@ empleados = Array.from(mapaUnico.values());
           await sincronizarHoraRedSilencioso();
         }
         const now = obtenerHoraActualCorregida();
+        const tsRegistro = Math.round(now.getTime());
         const dateStr = formatoFechaLocal(now);
         const timeStr = now.toLocaleTimeString('es-MX', { hour12: false });
 
@@ -4813,7 +4984,7 @@ empleados = Array.from(mapaUnico.values());
           evalTol = { retardo: false, minutosDelay: 0, statusLabel: 'A Tiempo' };
         }
 
-        const recordId = `CHK_${now.getTime()}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
+        const recordId = `CHK_${tsRegistro}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
 
         const record = {
           id: recordId,
@@ -4822,7 +4993,7 @@ empleados = Array.from(mapaUnico.values());
           dept: emp.dept,
           date: dateStr,
           time: timeStr,
-          timestamp: now.getTime(),
+          timestamp: tsRegistro,
           eventType: selectedEventType,
           isLate: evalTol.retardo,
           delayMinutes: evalTol.minutosDelay,
@@ -4854,11 +5025,22 @@ empleados = Array.from(mapaUnico.values());
         }
 
         await asegurarSesionAnonima();
+        const bio = await prepararPayloadBiometrico(emp, `asistencia:${selectedEventType}`, tsRegistro);
+        if (!bio.ok) return;
+
         let resp;
         try {
           resp = await llamarFuncion('registrarMarcaje', {
+            empleadoId: String(emp.id),
+            empId: String(emp.id),
+            tipo: selectedEventType,
             pin: pinIngresado,
+            realDeviceToken: currentDeviceToken,
             deviceToken: currentDeviceToken,
+            offlineTimestamp: tsRegistro,
+            location: record.location,
+            huella: bio.huella,
+            sinBiometria: bio.sinBiometria,
             record
           });
         } catch (err) {
