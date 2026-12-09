@@ -1329,11 +1329,6 @@
     let festivoSeleccion = new Set();
     let festivoEditando = null;
 
-    function fechaDesdeStr(s) {
-      const [y, m, d] = String(s).split('-').map(Number);
-      return new Date(y, m - 1, d, 12, 0, 0);
-    }
-
     function rangoFechasFest(ini, fin) {
       const lista = [];
       const d = fechaDesdeStr(ini);
@@ -3226,7 +3221,7 @@
     // REPORTES: HORAS POR DÍA / SEMANA / QUINCENA, EXTRAS, FALTAS Y PDF PROTEGIDO
     // =====================================================================
     const TABLA_JORNADA_LEGAL = {
-      2026: { horas: 59, dobles: 9 },
+      2026: { horas: 48, dobles: 9 },
       2027: { horas: 46, dobles: 9 },
       2028: { horas: 44, dobles: 10 },
       2029: { horas: 42, dobles: 11 },
