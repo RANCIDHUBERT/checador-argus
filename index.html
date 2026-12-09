@@ -136,6 +136,95 @@
   </style>
 </head>
 <body class="bg-slate-900 text-slate-100 min-h-screen flex flex-col justify-between overflow-x-hidden">
+  <!-- DIAGNÓSTICO (solo se muestra al abrir la página con ?diag=1 al final de la dirección) -->
+  <script id="__diagCheckin">
+  (function () {
+    const buf = [];
+    function txt(a) {
+      return Array.from(a).map(x => {
+        if (x && x.code) return x.code + ' ' + (x.message || '');
+        if (x instanceof Error) return x.message;
+        if (x && typeof x === 'object') { try { return JSON.stringify(x); } catch (_) { return String(x); } }
+        return String(x);
+      }).join(' ');
+    }
+    function push(tipo, a) {
+      try { buf.push(new Date().toLocaleTimeString() + ' [' + tipo + '] ' + txt(a)); if (buf.length > 80) buf.shift(); } catch (_) {}
+    }
+    const oe = console.error, ow = console.warn;
+    console.error = function () { push('ERROR', arguments); oe.apply(console, arguments); };
+    console.warn = function () { push('AVISO', arguments); ow.apply(console, arguments); };
+    window.addEventListener('error', e => push('JS', [e.message]));
+    window.addEventListener('unhandledrejection', e => push('PROMESA', [e.reason]));
+
+    if (!/[?&]diag=1/.test(location.search)) return;
+
+    function estado() {
+      const L = [];
+      L.push('Hora: ' + new Date().toLocaleString());
+      L.push('En línea: ' + navigator.onLine);
+      try {
+        const k = String(FIREBASE_API_KEY);
+        L.push('apiKey: ' + (k.indexOf('AIza') === 0 ? k.slice(0, 8) + '…' + k.slice(-4) + ' (' + k.length + ' caracteres)' : 'NO VÁLIDA (' + k + ')'));
+      } catch (e) { L.push('apiKey: no se pudo leer'); }
+      try {
+        const u = auth && auth.currentUser;
+        L.push('Sesión Firebase: ' + (u ? ('uid ' + u.uid + ' | anónima: ' + u.isAnonymous + ' | correo: ' + (u.email || '-')) : 'SIN SESIÓN'));
+        L.push('Admin verificado (uid): ' + (adminUidVerificado || 'NO'));
+        L.push('Panel admin activo: ' + isAdminActive);
+        L.push('Coincide sesión con admin: ' + Boolean(u && adminUidVerificado && u.uid === adminUidVerificado));
+      } catch (e) { L.push('Sesión: error al leer (' + e.message + ')'); }
+      return L;
+    }
+
+    async function pruebas() {
+      const L = [];
+      try {
+        const u = auth && auth.currentUser;
+        if (!u) { L.push('Prueba: no hay sesión.'); return L; }
+        try {
+          const snap = await db.ref('admins/' + u.uid).once('value');
+          L.push('Leer /admins/' + u.uid + ': ' + JSON.stringify(snap.val()));
+        } catch (e) { L.push('Leer /admins/<uid>: ERROR ' + (e.code || e.message)); }
+        try {
+          await db.ref('dias_festivos').once('value');
+          L.push('Leer /dias_festivos: OK');
+        } catch (e) { L.push('Leer /dias_festivos: ERROR ' + (e.code || e.message)); }
+      } catch (e) { L.push('Pruebas: ' + e.message); }
+      return L;
+    }
+
+    window.addEventListener('DOMContentLoaded', function () {
+      const btn = document.createElement('button');
+      btn.textContent = 'Diagnóstico';
+      btn.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;background:#b45309;color:#fff;font:bold 12px sans-serif;padding:8px 12px;border-radius:8px;border:0;';
+      const box = document.createElement('div');
+      box.style.cssText = 'display:none;position:fixed;inset:8px;z-index:99999;background:#0f172a;color:#e2e8f0;border:1px solid #475569;border-radius:12px;padding:12px;overflow:auto;font:12px monospace;';
+      const pre = document.createElement('pre');
+      pre.style.cssText = 'white-space:pre-wrap;word-break:break-word;margin:8px 0;';
+      const barra = document.createElement('div');
+      barra.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+      function mk(t, f) { const b = document.createElement('button'); b.textContent = t; b.style.cssText = 'background:#334155;color:#fff;padding:6px 10px;border-radius:6px;border:0;font:bold 12px sans-serif;'; b.onclick = f; barra.appendChild(b); return b; }
+      let ultimo = '';
+      async function refrescar(conPruebas) {
+        let L = estado();
+        if (conPruebas) { pre.textContent = L.join('\n') + '\n\nProbando permisos…'; L = L.concat(['', '--- Pruebas ---'], await pruebas()); }
+        L.push('', '--- Últimos errores/avisos ---');
+        L = L.concat(buf.length ? buf : ['(sin errores registrados)']);
+        ultimo = L.join('\n');
+        pre.textContent = ultimo;
+      }
+      mk('Actualizar', () => refrescar(false));
+      mk('Probar permisos', () => refrescar(true));
+      mk('Copiar', async () => { try { await navigator.clipboard.writeText(ultimo); alert('Copiado. Pégalo en el chat.'); } catch (_) { alert('No se pudo copiar; toma una captura.'); } });
+      mk('Cerrar', () => { box.style.display = 'none'; });
+      box.appendChild(barra); box.appendChild(pre);
+      btn.onclick = () => { box.style.display = 'block'; refrescar(false); };
+      document.body.appendChild(btn); document.body.appendChild(box);
+    });
+  })();
+  </script>
+
 
   <!-- NOTIFICACIÓN TOAST -->
   <div id="toast" class="fixed top-5 right-5 z-[60] transform translate-x-full opacity-0 transition-all duration-300 ease-out flex items-center gap-3 bg-slate-800 border-l-4 border-emerald-500 text-white px-5 py-4 rounded-xl shadow-2xl">
@@ -1192,6 +1281,7 @@
     const MAX_EQUIPOS_POR_USUARIO = 1; // 1 celular exclusivo por colaborador (no administrador)
     const DEVICE_OWNER_STORAGE_KEY = 'checkin_device_owner_emp';
     let adminUidVerificado = null;
+    let adminLoginEnCurso = false;
 
     let defaultFirebaseConfig = {
       apiKey: FIREBASE_API_KEY,
@@ -1813,6 +1903,8 @@
           const unsub = auth.onAuthStateChanged((u) => { unsub(); resolve(u); });
         });
         if (actual && !actual.isAnonymous) {
+          // No expulsar al administrador mientras inicia sesión o ya está dentro del panel
+          if (adminLoginEnCurso || isAdminActive) return true;
           await auth.signOut();
         }
         if (!auth.currentUser) {
@@ -2983,6 +3075,15 @@
     }
 
     async function loginAdminFirebase(e) {
+      adminLoginEnCurso = true;
+      try {
+        return await loginAdminFirebaseInterno(e);
+      } finally {
+        adminLoginEnCurso = false;
+      }
+    }
+
+    async function loginAdminFirebaseInterno(e) {
       e.preventDefault();
       const email = document.getElementById('admin-email-input').value.trim();
       const pass = document.getElementById('admin-pass-input').value;
