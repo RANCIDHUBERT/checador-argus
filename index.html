@@ -106,6 +106,8 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <!-- jsPDF para generar reportes PDF protegidos -->
   <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+  <!-- QRCode.js para incrustar código QR en los PDF generados -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
 
   <!-- Firebase App & Database SDKs (v9 Compat) -->
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
@@ -456,6 +458,9 @@
           <button onclick="showAdminTab('config')" id="tab-btn-config" class="px-4 py-2 text-xs font-bold rounded-lg text-slate-400 hover:text-white transition">Configuración Nube</button>
         </div>
       </div>
+
+      <!-- ALERTA AUTOMÁTICA DE EXCESO DE HORAS (> 46 H) PARA EL ADMINISTRADOR -->
+      <div id="overtime-46-alert-banner" class="hidden bg-amber-500/15 border border-amber-500/40 rounded-xl p-4"></div>
 
       <!-- AVISO DE CUMPLEAÑOS (visible en todas las pestañas del panel) -->
       <div id="birthday-banner" class="hidden bg-pink-500/10 border border-pink-500/30 rounded-xl p-4"></div>
@@ -2587,7 +2592,7 @@
     // triples después (máximo 4 triples a la semana).
     // =====================================================================
     const TABLA_JORNADA_LEGAL = {
-      2026: { horas: 48, dobles: 9 },
+      2026: { horas: 59, dobles: 9 },
       2027: { horas: 46, dobles: 9 },
       2028: { horas: 44, dobles: 10 },
       2029: { horas: 42, dobles: 11 },
@@ -2841,6 +2846,100 @@
       return Array.from(crypto.getRandomValues(new Uint8Array(24))).map(b => b.toString(16).padStart(2, '0')).join('');
     }
 
+    function generarDataUrlQR(texto, sizePx = 140) {
+      try {
+        if (typeof QRCode === 'undefined') return null;
+        const tempDiv = document.createElement('div');
+        tempDiv.style.position = 'fixed';
+        tempDiv.style.left = '-9999px';
+        document.body.appendChild(tempDiv);
+        new QRCode(tempDiv, {
+          text: String(texto),
+          width: sizePx,
+          height: sizePx,
+          correctLevel: QRCode.CorrectLevel.M
+        });
+        const img = tempDiv.querySelector('img');
+        const canvas = tempDiv.querySelector('canvas');
+        let dataUrl = null;
+        if (img && img.src && img.src.startsWith('data:image')) {
+          dataUrl = img.src;
+        } else if (canvas) {
+          dataUrl = canvas.toDataURL('image/png');
+        }
+        document.body.removeChild(tempDiv);
+        return dataUrl;
+      } catch (e) {
+        console.warn('No se pudo generar código QR:', e);
+        return null;
+      }
+    }
+
+    const UMBRAL_ALERTA_HORAS_SEMANA = 46;
+    let alertasExceso46Notificadas = new Set();
+
+    function obtenerColaboradoresExceso46Horas() {
+      const umbralMs = UMBRAL_ALERTA_HORAS_SEMANA * MS_HORA;
+      const { inicioSemana, finSemana } = obtenerLimitesSemanaActual();
+      const semanaKey = formatoFechaLocal(inicioSemana);
+      const afectados = [];
+
+      empleados.forEach(emp => {
+        if (!emp || !emp.id) return;
+        const msSemana = calcularHorasSemanaEmpleado(emp.id);
+        if (msSemana > umbralMs) {
+          const horasDec = +(msSemana / MS_HORA).toFixed(2);
+          afectados.push({
+            emp,
+            msSemana,
+            horasTexto: formatearMsAHorasMinutos(msSemana),
+            horasDec,
+            excesoTexto: formatearMsAHorasMinutos(msSemana - umbralMs),
+            semanaKey
+          });
+        }
+      });
+
+      return afectados;
+    }
+
+    function renderAlertaExceso46Horas() {
+      const banner = document.getElementById('overtime-46-alert-banner');
+      const afectados = obtenerColaboradoresExceso46Horas();
+
+      if (!banner) return;
+
+      if (afectados.length === 0) {
+        banner.classList.add('hidden');
+        banner.innerHTML = '';
+        return;
+      }
+
+      const escapar = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+      const itemsHtml = afectados.map(({ emp, horasTexto, excesoTexto }) =>
+        `<li>⚠️ <strong class="text-white">${escapar(emp.name)}</strong> <span class="text-slate-400">(${escapar(emp.id)})</span> acumula <strong class="text-amber-200 font-mono">${horasTexto}</strong> esta semana (<span class="text-rose-300 font-semibold">+${excesoTexto} sobre 46h</span>)</li>`
+      ).join('');
+
+      banner.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+          <div class="font-bold text-amber-300 text-sm">🚨 Aviso al Administrador: Colaboradores que exceden las 46 horas semanales</div>
+          <span class="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono">${afectados.length} colaborador(es)</span>
+        </div>
+        <ul class="text-xs text-amber-100/90 flex flex-col gap-1">${itemsHtml}</ul>
+      `;
+      banner.classList.remove('hidden');
+
+      if (isAdminActive) {
+        afectados.forEach(({ emp, horasTexto, semanaKey }) => {
+          const notifKey = `${semanaKey}|${emp.id}|${horasTexto}`;
+          if (!alertasExceso46Notificadas.has(notifKey)) {
+            alertasExceso46Notificadas.add(notifKey);
+            showToast('Alerta > 46 Horas', `${emp.name} (${emp.id}) alcanzó ${horasTexto} esta semana.`, 'error');
+          }
+        });
+      }
+    }
+
     async function generarPdfReporte() {
       if (!verificarAdminFirebase()) return;
       if (!window.jspdf || !window.jspdf.jsPDF) {
@@ -3021,10 +3120,36 @@
         doc.text('Firma del patrón o representante', M + 52.5, y + 4.5, { align: 'center' });
         doc.text('Firma del colaborador (conformidad)', W - M - 52.5, y + 4.5, { align: 'center' });
 
+        // ---- Código QR para escanear y ver el reporte en el celular ----
+        const qrPayload = JSON.stringify({
+          app: 'CheckIn Pro',
+          folio,
+          empresa: companyName || '',
+          periodo: r.periodo.etiqueta,
+          generado: generadoStr,
+          hash: hash.slice(0, 24),
+          url: window.location && /^https?:/i.test(window.location.href) ? window.location.href : undefined
+        });
+        const qrDataUrl = generarDataUrlQR(qrPayload, 148);
+        const qrSizeMm = 20;
+
         // ---- Pie en todas las páginas ----
         const total = doc.getNumberOfPages();
         for (let i = 1; i <= total; i++) {
           doc.setPage(i);
+          if (qrDataUrl) {
+            const qrX = W - M - qrSizeMm;
+            const qrY = H - M - qrSizeMm - 4;
+            try {
+              doc.setFillColor(255, 255, 255);
+              doc.rect(qrX - 1.5, qrY - 1.5, qrSizeMm + 3, qrSizeMm + 5.5, 'F');
+              doc.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSizeMm, qrSizeMm, undefined, 'FAST');
+              doc.setFont('helvetica', 'bold'); doc.setFontSize(6); doc.setTextColor(...azul);
+              doc.text('Ver en celular (QR)', qrX + qrSizeMm / 2, qrY + qrSizeMm + 2.5, { align: 'center' });
+            } catch (eQr) {
+              console.warn('Error insertando QR en página PDF:', eQr);
+            }
+          }
           doc.setDrawColor(200, 205, 215); doc.setLineWidth(0.2); doc.line(M, H - 13, W - M, H - 13);
           doc.setFont('helvetica', 'normal'); doc.setFontSize(6.5); doc.setTextColor(...gris);
           doc.text(`Folio ${folio}  |  SHA-256: ${hash}`, M, H - 9.5);
@@ -3192,6 +3317,7 @@
         return;
       }
 
+      renderAlertaExceso46Horas();
       tbody.innerHTML = empleados.map(emp => {
         const tieneTurno = Boolean(emp.turnoEntrada);
         const nombreTurno = tieneTurno ? (emp.turnoNombre || 'Turno Asignado') : 'Horario General';
@@ -4185,6 +4311,8 @@
         localStorage.setItem('checkin_history', JSON.stringify(historial));
         renderHistoryTable();
         renderHoursTable();
+        renderAlertaExceso46Horas();
+        renderAlertaExceso46Horas();
 
         if (enviados > 0) {
           showToast('Datos enviados', `Se sincronizaron ${enviados} registro(s) con la aplicación web.`, 'success');
@@ -4462,6 +4590,8 @@
         }
         renderHistoryTable();
         renderHoursTable();
+        renderAlertaExceso46Horas();
+        renderAlertaExceso46Horas();
         sincronizarColaOffline();
       } catch (error) {
         const code = (error && error.code) || '';
@@ -4637,6 +4767,8 @@
 
         renderHistoryTable();
         renderHoursTable();
+        renderAlertaExceso46Horas();
+        renderAlertaExceso46Horas();
         actualizarEstadoBotonesEventos();
         showToast('Registro Eliminado', 'Marcaje removido del sistema.', 'info');
       }
@@ -5480,6 +5612,8 @@
         }
         renderHistoryTable();
         renderHoursTable();
+        renderAlertaExceso46Horas();
+        renderAlertaExceso46Horas();
         actualizarEstadoBotonesEventos();
         showToast('Historial Limpio', 'Se borraron todos los marcajes.', 'info');
       }
