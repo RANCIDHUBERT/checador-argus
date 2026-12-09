@@ -3468,12 +3468,23 @@
               ${resumenHoyHtml}
             </div>
           </div>
-          <div class="w-full mt-1 flex items-center justify-between gap-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2 text-left">
-            <div>
-              <p class="text-[11px] font-bold text-emerald-300">Horas trabajadas esta semana</p>
-              <p class="text-[10px] text-slate-400">Semana del <span id="emp-week-range">${textoRangoSemana()}</span> · se reinicia cada lunes</p>
+          <div class="w-full mt-1 grid grid-cols-1 sm:grid-cols-2 gap-2 text-left">
+            <div class="flex items-center justify-between gap-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
+              <div>
+                <p class="text-[11px] font-bold text-emerald-300">Horas de la semana</p>
+                <p class="text-[10px] text-slate-400">Del <span id="emp-week-range">${textoRangoSemana()}</span> · se reinicia cada lunes</p>
+                <p class="text-[10px] text-amber-300 font-semibold mt-0.5">Horas extra: <span id="emp-week-extra">${formatearMsAHorasMinutos(calcularExtrasPeriodoEmpleado(emp, periodoActual('semana')).extra)}</span></p>
+              </div>
+              <span id="emp-week-hours" class="font-mono font-bold text-lg text-emerald-300">${formatearMsAHorasMinutos(calcularHorasSemanaEmpleado(emp.id))}</span>
             </div>
-            <span id="emp-week-hours" class="font-mono font-bold text-lg text-emerald-300">${formatearMsAHorasMinutos(calcularHorasSemanaEmpleado(emp.id))}</span>
+            <div class="flex items-center justify-between gap-3 bg-sky-500/10 border border-sky-500/30 rounded-lg px-3 py-2">
+              <div>
+                <p class="text-[11px] font-bold text-sky-300">Horas de la quincena</p>
+                <p class="text-[10px] text-slate-400">Del <span id="emp-quin-range">${textoRangoQuincena()}</span> · se reinicia el 1 y el 16</p>
+                <p class="text-[10px] text-amber-300 font-semibold mt-0.5">Horas extra: <span id="emp-quin-extra">${formatearMsAHorasMinutos(calcularExtrasPeriodoEmpleado(emp, periodoActual('quincena')).extra)}</span></p>
+              </div>
+              <span id="emp-quin-hours" class="font-mono font-bold text-lg text-sky-300">${formatearMsAHorasMinutos(calcularHorasQuincenaEmpleado(emp.id))}</span>
+            </div>
           </div>
         `;
         if (activeLoggedInEmp && activeLoggedInEmp.id === emp.id && !isAdminActive) {
@@ -3943,6 +3954,49 @@
       return ms;
     }
 
+    // Suma de horas efectivas de un colaborador entre dos fechas (Date), sin pasar de hoy.
+    function sumarHorasRango(empId, inicio, fin) {
+      const hoyStr = formatoFechaLocal(obtenerHoraActualCorregida());
+      let ms = 0;
+      for (let d = new Date(inicio); d <= fin; d.setDate(d.getDate() + 1)) {
+        const fStr = formatoFechaLocal(d);
+        if (fStr > hoyStr) break;
+        ms += calcularHorasTrabajadasPorDia(empId, fStr);
+      }
+      return ms;
+    }
+
+    // Quincena en curso: del 1 al 15, o del 16 al fin de mes. Se reinicia sola.
+    function calcularHorasQuincenaEmpleado(empId) {
+      const per = calcularPeriodoReporte('quincena', formatoFechaLocal(obtenerHoraActualCorregida()));
+      return sumarHorasRango(empId, per.inicio, per.fin);
+    }
+
+    // Horas extra (dobles / triples) de un colaborador en un periodo ya calculado.
+    function jornadaDiariaConfigurada() {
+      const v = parseFloat(document.getElementById('rep-jornada')?.value || '8');
+      return v > 0 ? v : 8;
+    }
+
+    function calcularExtrasPeriodoEmpleado(empLike, periodo) {
+      const dias = calcularDetalleEmpleado(empLike, periodo, jornadaDiariaConfigurada());
+      const t = { extra: 0, dobles: 0, triples: 0 };
+      dias.forEach(d => { t.extra += d.extraMs; t.dobles += d.doblesMs; t.triples += d.triplesMs; });
+      return t;
+    }
+
+    function periodoActual(tipo) {
+      return calcularPeriodoReporte(tipo, formatoFechaLocal(obtenerHoraActualCorregida()));
+    }
+
+    function decHoras(ms) { return +(ms / 3600000).toFixed(2); }
+
+    function textoRangoQuincena() {
+      const per = calcularPeriodoReporte('quincena', formatoFechaLocal(obtenerHoraActualCorregida()));
+      const f = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+      return `${f(per.inicio)} al ${f(per.fin)}`;
+    }
+
     function textoRangoSemana() {
       const { inicioSemana, finSemana } = obtenerLimitesSemanaActual();
       const f = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -3955,6 +4009,17 @@
       el.textContent = formatearMsAHorasMinutos(calcularHorasSemanaEmpleado(selectedEmployeeId));
       const rg = document.getElementById('emp-week-range');
       if (rg) rg.textContent = textoRangoSemana();
+      const elQ = document.getElementById('emp-quin-hours');
+      if (elQ) elQ.textContent = formatearMsAHorasMinutos(calcularHorasQuincenaEmpleado(selectedEmployeeId));
+      const rgQ = document.getElementById('emp-quin-range');
+      if (rgQ) rgQ.textContent = textoRangoQuincena();
+      const empSel = empleados.find(e => e.id === selectedEmployeeId);
+      if (empSel) {
+        const exW = document.getElementById('emp-week-extra');
+        if (exW) exW.textContent = formatearMsAHorasMinutos(calcularExtrasPeriodoEmpleado(empSel, periodoActual('semana')).extra);
+        const exQ = document.getElementById('emp-quin-extra');
+        if (exQ) exQ.textContent = formatearMsAHorasMinutos(calcularExtrasPeriodoEmpleado(empSel, periodoActual('quincena')).extra);
+      }
     }
 
     function calcularResumenHorasEmpleado(empId) {
@@ -4730,6 +4795,15 @@
         'Permisos',
         'Dias_Pagables_Sugeridos',
         'Horas_Semana',
+        'Horas_Quincena',
+        'Horas_Semana_Decimal',
+        'Horas_Quincena_Decimal',
+        'Horas_Extra_Semana',
+        'Horas_Extra_Quincena',
+        'Extras_Dobles_Semana_Decimal',
+        'Extras_Triples_Semana_Decimal',
+        'Extras_Dobles_Quincena_Decimal',
+        'Extras_Triples_Quincena_Decimal',
         'Horas_Mes'
       ];
 
@@ -4737,6 +4811,10 @@
         const res = calcularResumenHorasEmpleado(emp.id);
         const turnoTxt = emp.turnoEntrada ? `${emp.turnoNombre || 'Turno'} (${emp.turnoEntrada}-${emp.turnoSalida || ''})` : `General (${officialEntryTime})`;
         const diasPagables = res.diasTrabajados + res.totalVacaciones + res.faltasJustificadas;
+        const msSem = calcularHorasSemanaEmpleado(emp.id);
+        const msQuin = calcularHorasQuincenaEmpleado(emp.id);
+        const exSem = calcularExtrasPeriodoEmpleado(emp, periodoActual('semana'));
+        const exQuin = calcularExtrasPeriodoEmpleado(emp, periodoActual('quincena'));
 
         return [
           `"${emp.id}"`,
@@ -4752,6 +4830,15 @@
           res.totalPermisos,
           diasPagables,
           `"${res.semana}"`,
+          `"${formatearMsAHorasMinutos(msQuin)}"`,
+          (msSem / 3600000).toFixed(2),
+          (msQuin / 3600000).toFixed(2),
+          `"${formatearMsAHorasMinutos(exSem.extra)}"`,
+          `"${formatearMsAHorasMinutos(exQuin.extra)}"`,
+          (exSem.dobles / 3600000).toFixed(2),
+          (exSem.triples / 3600000).toFixed(2),
+          (exQuin.dobles / 3600000).toFixed(2),
+          (exQuin.triples / 3600000).toFixed(2),
           `"${res.mes}"`
         ].join(',');
       });
@@ -4776,6 +4863,33 @@
       }
 
       const workbook = XLSX.utils.book_new();
+
+      // Horas de la semana y de la quincena a la que pertenece cada registro (con memoria para no recalcular)
+      const cacheHorasSem = {}, cacheHorasQuin = {}, cacheExSem = {}, cacheExQuin = {};
+      const extraSemanaDelRegistro = (empId, fechaStr) => {
+        const per = calcularPeriodoReporte('semana', fechaStr);
+        const k = empId + '|' + formatoFechaLocal(per.inicio);
+        if (!(k in cacheExSem)) cacheExSem[k] = formatearMsAHorasMinutos(calcularExtrasPeriodoEmpleado({ id: empId }, per).extra);
+        return cacheExSem[k];
+      };
+      const extraQuincenaDelRegistro = (empId, fechaStr) => {
+        const per = calcularPeriodoReporte('quincena', fechaStr);
+        const k = empId + '|' + formatoFechaLocal(per.inicio);
+        if (!(k in cacheExQuin)) cacheExQuin[k] = formatearMsAHorasMinutos(calcularExtrasPeriodoEmpleado({ id: empId }, per).extra);
+        return cacheExQuin[k];
+      };
+      const horasSemanaDelRegistro = (empId, fechaStr) => {
+        const per = calcularPeriodoReporte('semana', fechaStr);
+        const k = empId + '|' + formatoFechaLocal(per.inicio);
+        if (!(k in cacheHorasSem)) cacheHorasSem[k] = formatearMsAHorasMinutos(sumarHorasRango(empId, per.inicio, per.fin));
+        return cacheHorasSem[k];
+      };
+      const horasQuincenaDelRegistro = (empId, fechaStr) => {
+        const per = calcularPeriodoReporte('quincena', fechaStr);
+        const k = empId + '|' + formatoFechaLocal(per.inicio);
+        if (!(k in cacheHorasQuin)) cacheHorasQuin[k] = formatearMsAHorasMinutos(sumarHorasRango(empId, per.inicio, per.fin));
+        return cacheHorasQuin[k];
+      };
 
       if (historialExportable.length > 0) {
         const historyExcelData = historialExportable.map(item => {
@@ -4811,6 +4925,10 @@
             'Horas Trabajadas Hoy': item.eventType === 'Salida' ? formatearMsAHorasMinutos(msCalculadosDia) : '-',
             'Horas Semana Acumuladas': resumenHoras.semana,
             'Horas Mes Acumuladas': resumenHoras.mes,
+            'Horas Semana del Registro': horasSemanaDelRegistro(item.empId, item.date),
+            'Horas Quincena del Registro': horasQuincenaDelRegistro(item.empId, item.date),
+            'Horas Extra Semana del Registro': extraSemanaDelRegistro(item.empId, item.date),
+            'Horas Extra Quincena del Registro': extraQuincenaDelRegistro(item.empId, item.date),
             'Observaciones / Motivo': item.observaciones || '-',
             'ID Dispositivo': item.deviceToken || 'N/A',
             'Latitud': hasGps ? item.location.lat : 'N/A',
@@ -4823,7 +4941,7 @@
         wsHistory['!cols'] = [
           { wch: 15 }, { wch: 25 }, { wch: 20 }, { wch: 15 }, { wch: 18 },
           { wch: 20 }, { wch: 25 }, { wch: 18 }, { wch: 24 }, { wch: 16 },
-          { wch: 16 }, { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 28 },
+          { wch: 16 }, { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 24 }, { wch: 26 }, { wch: 26 }, { wch: 28 }, { wch: 28 },
           { wch: 22 }, { wch: 15 }, { wch: 15 }, { wch: 45 }
         ];
         XLSX.utils.book_append_sheet(workbook, wsHistory, 'Historial de Asistencia');
@@ -4834,6 +4952,8 @@
           const estatus = obtenerEstatusColaborador(emp.id);
           const horas = calcularResumenHorasEmpleado(emp.id);
           const turnoTxt = emp.turnoEntrada ? `${emp.turnoNombre || 'Turno'} (${emp.turnoEntrada}-${emp.turnoSalida || ''})` : `General (${officialEntryTime})`;
+          const exSemE = calcularExtrasPeriodoEmpleado(emp, periodoActual('semana'));
+          const exQuinE = calcularExtrasPeriodoEmpleado(emp, periodoActual('quincena'));
 
           return {
             'ID Empleado': emp.id,
@@ -4844,6 +4964,15 @@
             'Días Trabajados': horas.diasTrabajados,
             'Horas Trabajadas Hoy': horas.hoy,
             'Horas Esta Semana': horas.semana,
+            'Horas Esta Quincena': formatearMsAHorasMinutos(calcularHorasQuincenaEmpleado(emp.id)),
+            'Horas Semana (decimal)': +(calcularHorasSemanaEmpleado(emp.id) / 3600000).toFixed(2),
+            'Horas Quincena (decimal)': +(calcularHorasQuincenaEmpleado(emp.id) / 3600000).toFixed(2),
+            'Horas Extra Semana': formatearMsAHorasMinutos(exSemE.extra),
+            'Horas Extra Quincena': formatearMsAHorasMinutos(exQuinE.extra),
+            'Extras Dobles Semana (decimal)': decHoras(exSemE.dobles),
+            'Extras Triples Semana (decimal)': decHoras(exSemE.triples),
+            'Extras Dobles Quincena (decimal)': decHoras(exQuinE.dobles),
+            'Extras Triples Quincena (decimal)': decHoras(exQuinE.triples),
             'Horas Este Mes': horas.mes,
             'Total Retardos': horas.totalRetardos,
             'Faltas Injustificadas': horas.faltasInjustificadas,
@@ -4857,7 +4986,7 @@
         const wsHours = XLSX.utils.json_to_sheet(hoursExcelData);
         wsHours['!cols'] = [
           { wch: 15 }, { wch: 28 }, { wch: 22 }, { wch: 24 }, { wch: 18 },
-          { wch: 16 }, { wch: 20 }, { wch: 20 }, { wch: 20 }, { wch: 16 },
+          { wch: 16 }, { wch: 20 }, { wch: 20 }, { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 22 }, { wch: 28 }, { wch: 28 }, { wch: 30 }, { wch: 30 }, { wch: 24 }, { wch: 20 }, { wch: 16 },
           { wch: 20 }, { wch: 20 }, { wch: 18 }, { wch: 16 }, { wch: 22 }
         ];
         XLSX.utils.book_append_sheet(workbook, wsHours, 'Prenómina y Acumulado');
