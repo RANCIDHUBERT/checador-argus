@@ -2940,7 +2940,7 @@
       }
     }
 
-    async function generarPdfReporte() {
+async function generarPdfReporte() {
       if (!verificarAdminFirebase()) return;
       if (!window.jspdf || !window.jspdf.jsPDF) {
         showToast('Sin librería PDF', 'No se pudo cargar jsPDF. Revisa tu conexión a internet y recarga la página.', 'error');
@@ -2960,7 +2960,6 @@
         const folio = generarFolioReporte();
         const generadoStr = `${formatoFechaLocal(ahora)} ${ahora.toLocaleTimeString('es-MX', { hour12: false })}`;
 
-        // Huella digital del contenido: cualquier cambio en los datos cambia el hash.
         const datosHash = {
           folio, generado: generadoStr,
           empresa: { nombre: companyName, rfc: companyRfc, registroPatronal: companyRegPatronal, domicilio: companyDomicilio },
@@ -3120,44 +3119,48 @@
         doc.text('Firma del patrón o representante', M + 52.5, y + 4.5, { align: 'center' });
         doc.text('Firma del colaborador (conformidad)', W - M - 52.5, y + 4.5, { align: 'center' });
 
-        // ---- Código QR para escanear y ver el reporte en el celular ----
-        const qrPayload = JSON.stringify({
-          app: 'CheckIn Pro',
-          folio,
-          empresa: companyName || '',
-          periodo: r.periodo.etiqueta,
-          generado: generadoStr,
-          hash: hash.slice(0, 24),
-          url: window.location && /^https?:/i.test(window.location.href) ? window.location.href : undefined
-        });
-        const qrDataUrl = generarDataUrlQR(qrPayload, 148);
+        // ---- Código QR (URL de consulta si está en web, o folio/hash si es local) ----
+        const tieneUrlWeb = typeof window !== 'undefined' && window.location && /^https?:/i.test(window.location.href);
+        const qrPayload = tieneUrlWeb
+          ? `${window.location.origin}${window.location.pathname}?folio=${encodeURIComponent(folio)}&hash=${encodeURIComponent(hash.slice(0, 16))}`
+          : `FOLIO: ${folio} | HASH: ${hash.slice(0, 16)}`;
+        const qrDataUrl = generarDataUrlQR(qrPayload, 160);
         const qrSizeMm = 20;
 
-        // ---- Marca de agua institucional en todas las páginas ----
+        // ---- Marca de agua en todas las páginas ----
         const dibujarMarcaAgua = () => {
+          const cx = W / 2;
+          const cy = H / 2 + 4;
+          const rot = -22;
+          let usoGState = false;
           try {
-            doc.saveGraphicsState();
             if (typeof doc.GState === 'function') {
-              doc.setGState(new doc.GState({ opacity: 0.085 }));
+              doc.saveGraphicsState();
+              doc.setGState(new doc.GState({ opacity: 0.16 }));
+              usoGState = true;
             }
-            const cx = W / 2;
-            const cy = H / 2 + 4;
-            const rot = -22;
             doc.setFont('helvetica', 'bold');
-            doc.setFontSize(34);
-            doc.setTextColor(120, 130, 145);
+            doc.setFontSize(32);
+            doc.setTextColor(150, 160, 175);
             doc.text('HUBERT CHECKING PRO', cx, cy, { align: 'center', angle: rot });
             doc.setFont('helvetica', 'bold');
-            doc.setFontSize(13);
-            doc.setTextColor(135, 145, 160);
-            doc.text('UN PRODUCTO DE HUBERT TECH LAB', cx, cy + 9, { align: 'center', angle: rot });
-            doc.restoreGraphicsState();
-          } catch (eWm) {
-            console.warn('No se pudo dibujar marca de agua:', eWm);
+            doc.setFontSize(12);
+            doc.setTextColor(160, 170, 185);
+            doc.text('UN PRODUCTO DE HUBERT TECH LAB', cx, cy + 8.5, { align: 'center', angle: rot });
+            if (usoGState) doc.restoreGraphicsState();
+          } catch (_) {
+            if (usoGState) { try { doc.restoreGraphicsState(); } catch (__) {} }
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(32);
+            doc.setTextColor(215, 220, 228);
+            doc.text('HUBERT CHECKING PRO', cx, cy, { align: 'center', angle: rot });
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(12);
+            doc.setTextColor(222, 226, 232);
+            doc.text('UN PRODUCTO DE HUBERT TECH LAB', cx, cy + 8.5, { align: 'center', angle: rot });
           }
         };
 
-        // ---- Pie en todas las páginas ----
         const total = doc.getNumberOfPages();
         for (let i = 1; i <= total; i++) {
           doc.setPage(i);
@@ -3170,7 +3173,7 @@
               doc.rect(qrX - 1.5, qrY - 1.5, qrSizeMm + 3, qrSizeMm + 5.5, 'F');
               doc.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSizeMm, qrSizeMm, undefined, 'FAST');
               doc.setFont('helvetica', 'bold'); doc.setFontSize(6); doc.setTextColor(...azul);
-              doc.text('Ver en celular (QR)', qrX + qrSizeMm / 2, qrY + qrSizeMm + 2.5, { align: 'center' });
+              doc.text(tieneUrlWeb ? 'Validar en web (QR)' : 'Folio / Huella (QR)', qrX + qrSizeMm / 2, qrY + qrSizeMm + 2.5, { align: 'center' });
             } catch (eQr) {
               console.warn('Error insertando QR en página PDF:', eQr);
             }
@@ -3182,7 +3185,6 @@
           doc.text(`Página ${i} de ${total}`, W - M, H - 9.5, { align: 'right' });
         }
 
-        // Registro del folio y huella en la nube (para poder verificar el PDF después)
         let registrado = false;
         try {
           await db.ref('reportes/' + folio).set({
