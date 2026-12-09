@@ -5373,7 +5373,7 @@ empleados = Array.from(mapaUnico.values());
         return;
       }
 
-      if (editIdx === -1) {
+     if (editIdx === -1) {
         const empIdLimpio = claveCanon || ('EMP_' + Date.now());
         const newEmp = {
           id: idVal,
@@ -5391,6 +5391,9 @@ empleados = Array.from(mapaUnico.values());
           registeredDeviceTokens: []
         };
 
+        const btnSave = document.getElementById('btn-save-emp');
+        if (btnSave) btnSave.disabled = true;
+
         try {
           await llamarFuncion('guardarColaborador', {
             empKey: empIdLimpio,
@@ -5401,10 +5404,14 @@ empleados = Array.from(mapaUnico.values());
           console.error('Error al guardar colaborador:', err);
           showToast('No se pudo guardar', mensajeErrorFirebase(err), 'error');
           return;
+        } finally {
+          if (btnSave) btnSave.disabled = false;
         }
 
         newEmp._key = empIdLimpio;
-        empleados.push(newEmp);
+        if (!empleados.some(x => claveCanonicaEmpleado(x.id) === claveCanon)) {
+          empleados.push(newEmp);
+        }
         guardarEmpleadosLocal();
         showToast("Colaborador Agregado", `${nameVal} (${idVal}) guardado con PIN secreto.`, "success");
       } else {
