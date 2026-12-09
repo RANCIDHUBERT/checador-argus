@@ -498,6 +498,7 @@
         </div>
 
         <!-- TABLA DE MARCAJES CON UBICACIÓN GPS, HORAS Y ESTATUS DE TOLERANCIA / RETARDO -->
+        <div id="history-today-banner" class="hidden flex flex-wrap items-center justify-between gap-2 bg-blue-500/10 border border-blue-500/30 rounded-xl px-4 py-2.5 text-xs text-blue-200"></div>
         <div class="overflow-x-auto rounded-xl border border-slate-700/60 custom-scrollbar">
           <table class="w-full text-left text-xs text-slate-300">
             <thead class="bg-slate-900 text-slate-400 uppercase font-semibold border-b border-slate-700/60">
@@ -735,6 +736,31 @@
                 Fecha de Nacimiento (para felicitar su cumpleaños)
               </label>
               <input type="date" id="emp-birth" class="w-full bg-slate-800 border border-pink-500/40 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-pink-500">
+            </div>
+
+            <!-- DATOS LABORALES Y FISCALES (RFC, CURP, NSS, FECHA DE INGRESO) -->
+            <div class="flex flex-col gap-3 bg-slate-800/60 border border-sky-500/30 rounded-lg p-3">
+              <p class="text-xs font-bold text-sky-300 flex items-center gap-1">
+                <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+                Datos laborales y fiscales
+              </p>
+              <div>
+                <label class="block text-xs font-medium text-slate-400 mb-1">Fecha de ingreso (cuándo empezó a trabajar en la empresa)</label>
+                <input type="date" id="emp-ingreso" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500">
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-400 mb-1">RFC (12 o 13 caracteres)</label>
+                <input type="text" id="emp-rfc" maxlength="13" autocomplete="off" placeholder="Ej. PEPJ800101AB1" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono uppercase focus:outline-none focus:border-sky-500">
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-400 mb-1">CURP (18 caracteres)</label>
+                <input type="text" id="emp-curp" maxlength="18" autocomplete="off" placeholder="Ej. PEPJ800101HDFRRN09" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono uppercase focus:outline-none focus:border-sky-500">
+              </div>
+              <div>
+                <label class="block text-xs font-medium text-slate-400 mb-1">Número de Seguro Social - NSS (11 dígitos)</label>
+                <input type="text" id="emp-nss" maxlength="11" inputmode="numeric" autocomplete="off" placeholder="Ej. 12345678901" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500">
+              </div>
+              <p class="text-[10px] text-slate-400">RFC, CURP y NSS se guardan en la zona privada (solo el administrador puede verlos).</p>
             </div>
 
             <div>
@@ -1054,7 +1080,7 @@
     // DATOS SECRETOS (PIN, equipos y huellas): viven en /secretos y solo el
     // administrador puede leerlos. Los celulares de los colaboradores NO.
     // =====================================================================
-    const CAMPOS_SECRETOS = ['pin', 'registeredDeviceTokens', 'registeredDeviceToken', 'credId', 'credPubKey', 'credAlg', 'credencialesPorEquipo'];
+    const CAMPOS_SECRETOS = ['pin', 'registeredDeviceTokens', 'registeredDeviceToken', 'credId', 'credPubKey', 'credAlg', 'credencialesPorEquipo', 'rfc', 'curp', 'nss'];
     let secretosCache = {};
     let secretosListo = false;
     let secretosEscuchando = false;
@@ -1393,7 +1419,7 @@
     ];
 
     // =====================================================================
-    // RESTRICCIÓN DE MARCAS DUPLICADAS Y SECUENCIA ESTRICTA EN EL DÍA
+    // RESTRICCIÓN DE MARCAS DUPLICADAS Y PASOS ANTERIORES EN EL DÍA
     // =====================================================================
     const SECUENCIA_JORNADA = ['Entrada', 'Salida Comer', 'Regreso Comer', 'Salida'];
 
@@ -1424,16 +1450,6 @@
       return completados;
     }
 
-    function obtenerSiguienteEventoEsperado(empId) {
-      const completados = obtenerEventosRegistradosHoy(empId);
-      for (let i = 0; i < SECUENCIA_JORNADA.length; i++) {
-        if (!completados.has(SECUENCIA_JORNADA[i])) {
-          return { tipo: SECUENCIA_JORNADA[i], indice: i };
-        }
-      }
-      return null;
-    }
-
     function validarEventoPermitidoHoy(empId, eventType) {
       if (!empId || !eventType) return 'Selecciona un colaborador y un evento.';
       const completados = obtenerEventosRegistradosHoy(empId);
@@ -1442,13 +1458,14 @@
         return `Ya registraste "${eventType}" el día de hoy y no puede volverse a marcar.`;
       }
 
-      const siguiente = obtenerSiguienteEventoEsperado(empId);
-      if (!siguiente) {
-        return 'Ya completaste todos los registros de tu jornada del día de hoy.';
-      }
-
-      if (eventType !== siguiente.tipo) {
-        return `Orden obligatorio: primero debes registrar "${siguiente.tipo}" antes de marcar "${eventType}".`;
+      const idxSolicitado = SECUENCIA_JORNADA.indexOf(eventType);
+      if (idxSolicitado > 0 && completados.size > 0) {
+        const mayorPasoHecho = Math.max(
+          ...Array.from(completados).map(ev => SECUENCIA_JORNADA.indexOf(ev))
+        );
+        if (mayorPasoHecho > idxSolicitado) {
+          return `Ya avanzaste en tu jornada (${SECUENCIA_JORNADA[mayorPasoHecho]}). No puedes volver a registrar "${eventType}".`;
+        }
       }
 
       return null;
@@ -1456,15 +1473,17 @@
 
     function actualizarEstadoBotonesEventos() {
       const completados = obtenerEventosRegistradosHoy(selectedEmployeeId);
-      const siguiente = selectedEmployeeId ? obtenerSiguienteEventoEsperado(selectedEmployeeId) : null;
+      const mayorPasoHecho = completados.size > 0
+        ? Math.max(...Array.from(completados).map(ev => SECUENCIA_JORNADA.indexOf(ev)))
+        : -1;
 
       SECUENCIA_JORNADA.forEach((tipo, idx) => {
         const btn = document.getElementById(`btn-event-${tipo}`);
         if (!btn) return;
 
         const yaHecho = completados.has(tipo);
-        const fueraDeTurno = Boolean(selectedEmployeeId) && !yaHecho && (!siguiente || idx !== siguiente.indice);
-        const bloqueado = yaHecho || fueraDeTurno;
+        const pasoAnteriorBloqueado = Boolean(selectedEmployeeId) && !yaHecho && idx < mayorPasoHecho;
+        const bloqueado = yaHecho || pasoAnteriorBloqueado;
 
         let badgeBloqueo = btn.querySelector('.badge-evento-bloqueado');
         if (bloqueado) {
@@ -1477,19 +1496,10 @@
 
           if (!badgeBloqueo) {
             badgeBloqueo = document.createElement('span');
-            badgeBloqueo.className = 'badge-evento-bloqueado mt-1 inline-block text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 border w-fit';
+            badgeBloqueo.className = 'badge-evento-bloqueado mt-1 inline-block text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-emerald-400 border border-emerald-500/30 w-fit';
             btn.appendChild(badgeBloqueo);
           }
-
-          if (yaHecho) {
-            badgeBloqueo.classList.remove('text-amber-300', 'border-amber-500/30');
-            badgeBloqueo.classList.add('text-emerald-400', 'border-emerald-500/30');
-            badgeBloqueo.innerText = '✓ Ya registrado hoy';
-          } else {
-            badgeBloqueo.classList.remove('text-emerald-400', 'border-emerald-500/30');
-            badgeBloqueo.classList.add('text-amber-300', 'border-amber-500/30');
-            badgeBloqueo.innerText = siguiente ? `🔒 Primero: ${siguiente.tipo}` : '🔒 Jornada completa';
-          }
+          badgeBloqueo.innerText = yaHecho ? '✓ Ya registrado hoy' : '🔒 Paso anterior';
         } else {
           btn.disabled = false;
           btn.classList.remove('opacity-45', 'cursor-not-allowed', 'pointer-events-none');
@@ -1573,6 +1583,24 @@
 
       seguro(updateClock);
       setInterval(() => seguro(updateClock), 1000);
+
+      // Cambio de día: limpia visualmente el historial y reinicia "marcas de hoy".
+      // Además mantiene vivo el contador de horas de la semana.
+      let diaVisualActual = formatoFechaLocal(obtenerHoraActualCorregida());
+      setInterval(() => {
+        seguro(() => {
+          const hoy = formatoFechaLocal(obtenerHoraActualCorregida());
+          if (hoy !== diaVisualActual) {
+            diaVisualActual = hoy;
+            renderHistoryTable();
+            renderHoursTable();
+            if (selectedEmployeeId) onSelectEmployee(true);
+            actualizarEstadoBotonesEventos();
+          } else {
+            actualizarHorasSemanaTarjeta();
+          }
+        });
+      }, 30000);
 
       seguro(renderEmployeeSelect);
       seguro(renderEmployeesTable);
@@ -2809,6 +2837,13 @@
               ${resumenHoyHtml}
             </div>
           </div>
+          <div class="w-full mt-1 flex items-center justify-between gap-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2 text-left">
+            <div>
+              <p class="text-[11px] font-bold text-emerald-300">Horas trabajadas esta semana</p>
+              <p class="text-[10px] text-slate-400">Semana del <span id="emp-week-range">${textoRangoSemana()}</span> · se reinicia cada lunes</p>
+            </div>
+            <span id="emp-week-hours" class="font-mono font-bold text-lg text-emerald-300">${formatearMsAHorasMinutos(calcularHorasSemanaEmpleado(emp.id))}</span>
+          </div>
         `;
         if (activeLoggedInEmp && activeLoggedInEmp.id === emp.id && !isAdminActive) {
           if (pinInput && (emp.pin || pinDeSesion(emp.id))) pinInput.value = emp.pin || pinDeSesion(emp.id);
@@ -3254,6 +3289,41 @@
       } else {
         return { texto: 'Salida de Turno', badge: 'bg-rose-500/20 text-rose-300 border-rose-500/30' };
       }
+    }
+
+    function formatoFechaCorta(str) {
+      const p = String(str || '').split('-');
+      return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : String(str || '');
+    }
+
+    // Horas efectivas del colaborador de lunes a hoy. Al llegar el lunes
+    // siguiente las fechas cambian solas y el contador vuelve a 0h 0m.
+    function calcularHorasSemanaEmpleado(empId) {
+      const { inicioSemana } = obtenerLimitesSemanaActual();
+      const hoyStr = formatoFechaLocal(obtenerHoraActualCorregida());
+      let ms = 0;
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(inicioSemana);
+        d.setDate(d.getDate() + i);
+        const fStr = formatoFechaLocal(d);
+        if (fStr > hoyStr) break;
+        ms += calcularHorasTrabajadasPorDia(empId, fStr);
+      }
+      return ms;
+    }
+
+    function textoRangoSemana() {
+      const { inicioSemana, finSemana } = obtenerLimitesSemanaActual();
+      const f = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+      return `${f(inicioSemana)} al ${f(finSemana)}`;
+    }
+
+    function actualizarHorasSemanaTarjeta() {
+      const el = document.getElementById('emp-week-hours');
+      if (!el || !selectedEmployeeId) return;
+      el.textContent = formatearMsAHorasMinutos(calcularHorasSemanaEmpleado(selectedEmployeeId));
+      const rg = document.getElementById('emp-week-range');
+      if (rg) rg.textContent = textoRangoSemana();
     }
 
     function calcularResumenHorasEmpleado(empId) {
@@ -3884,8 +3954,27 @@
       const filterDate = document.getElementById('filter-date')?.value || '';
       const filterType = document.getElementById('filter-event-type')?.value || '';
 
+      // Sin buscador ni filtros activos: se muestra solo el día de hoy.
+      // Cuando cambia el día, la tabla queda limpia; los registros anteriores
+      // siguen guardados y se consultan con el buscador, la fecha o el evento.
+      const hoyStr = formatoFechaLocal(obtenerHoraActualCorregida());
+      const sinFiltros = !search && !filterDate && !filterType;
+      const soloHoy = sinFiltros && !historialVerTodo;
+      const banner = document.getElementById('history-today-banner');
+      if (banner) {
+        if (sinFiltros) {
+          banner.classList.remove('hidden');
+          banner.innerHTML = historialVerTodo
+            ? `<span>Mostrando <strong>todo el historial</strong>.</span><button onclick="alternarHistorialVerTodo()" class="underline font-semibold hover:text-white">Ver solo hoy</button>`
+            : `<span>Mostrando solo los registros de <strong>hoy (${formatoFechaCorta(hoyStr)})</strong>. Para días anteriores usa el buscador, la fecha o el tipo de evento.</span><button onclick="alternarHistorialVerTodo()" class="underline font-semibold hover:text-white">Ver todo el historial</button>`;
+        } else {
+          banner.classList.add('hidden');
+        }
+      }
+
       const filtered = historial.filter(item => {
         if (!item || item.eventType === 'Login Empresa') return false;
+        if (soloHoy && item.date !== hoyStr) return false;
         const matchesName = (item.empName || '').toLowerCase().includes(search) || (item.empId || '').toLowerCase().includes(search);
         const matchesDate = filterDate ? item.date === filterDate : true;
         const matchesType = filterType ? item.eventType === filterType : true;
@@ -3893,7 +3982,7 @@
       });
 
       if (filtered.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-slate-500">No se encontraron registros de asistencia.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-slate-500">${soloHoy ? 'Aún no hay registros el día de hoy. Usa el buscador o la fecha para consultar días anteriores.' : 'No se encontraron registros de asistencia.'}</td></tr>`;
         return;
       }
 
@@ -3973,7 +4062,14 @@
       if (window.lucide) lucide.createIcons();
     }
 
+    let historialVerTodo = false;
+    function alternarHistorialVerTodo() {
+      historialVerTodo = !historialVerTodo;
+      renderHistoryTable();
+    }
+
     function limpiarFiltrosHistorial() {
+      historialVerTodo = false;
       document.getElementById('search-history').value = '';
       document.getElementById('filter-date').value = '';
       document.getElementById('filter-event-type').value = '';
@@ -4240,7 +4336,7 @@
           <tr class="hover:bg-slate-700/30 transition">
             <td class="p-3.5">${photoImg}</td>
             <td class="p-3.5 font-mono text-slate-300">${emp.id}</td>
-            <td class="p-3.5 font-medium text-white">${emp.name}${emp.fechaNacimiento ? `<div class="text-[11px] font-normal text-pink-300 mt-0.5">🎂 ${textoCumple(emp)}</div>` : ''}</td>
+            <td class="p-3.5 font-medium text-white">${emp.name}${emp.fechaNacimiento ? `<div class="text-[11px] font-normal text-pink-300 mt-0.5">🎂 ${textoCumple(emp)}</div>` : ''}${emp.fechaIngreso ? `<div class="text-[11px] font-normal text-sky-300 mt-0.5">📅 Ingreso: ${formatoFechaCorta(emp.fechaIngreso)}</div>` : ''}</td>
             <td class="p-3.5 text-slate-400">${emp.dept}</td>
             <td class="p-3.5">${deviceBadge}${huellaBadge}</td>
             <td class="p-3.5 text-right flex justify-end gap-2">
@@ -4345,6 +4441,10 @@
       const dept = document.getElementById('emp-dept').value.trim();
       const pin = document.getElementById('emp-pin').value.trim();
       const fechaNacimiento = document.getElementById('emp-birth').value || null;
+      const fechaIngreso = document.getElementById('emp-ingreso').value || null;
+      const rfc = document.getElementById('emp-rfc').value.trim().toUpperCase() || null;
+      const curp = document.getElementById('emp-curp').value.trim().toUpperCase() || null;
+      const nss = document.getElementById('emp-nss').value.replace(/\s|-/g, '') || null;
       const isAdminEmp = Boolean(document.getElementById('emp-is-admin')?.checked);
       const photo = document.getElementById('emp-photo-base64').value || null;
 
@@ -4355,6 +4455,19 @@
 
       if (pin.length < 4) {
         alert('El PIN del empleado debe tener al menos 4 dígitos.');
+        return;
+      }
+
+      if (rfc && !/^[A-ZÑ&]{3,4}[0-9]{6}[A-Z0-9]{3}$/.test(rfc)) {
+        alert('El RFC no es válido. Debe tener 12 caracteres (empresa) o 13 (persona física). Ej. PEPJ800101AB1');
+        return;
+      }
+      if (curp && !/^[A-Z]{4}[0-9]{6}[HMX][A-Z]{2}[A-ZÑ]{3}[A-Z0-9][0-9]$/.test(curp)) {
+        alert('La CURP no es válida. Debe tener 18 caracteres. Ej. PEPJ800101HDFRRN09');
+        return;
+      }
+      if (nss && !/^[0-9]{11}$/.test(nss)) {
+        alert('El NSS debe tener exactamente 11 dígitos numéricos.');
         return;
       }
 
@@ -4370,6 +4483,10 @@
         pin,
         isAdmin: isAdminEmp,
         fechaNacimiento,
+        fechaIngreso,
+        rfc,
+        curp,
+        nss,
         photo: photo || (existingEmp ? existingEmp.photo || null : null),
         registeredDeviceTokens: equiposPrevios,
         registeredDeviceToken: equiposPrevios[0] || null,
@@ -4451,6 +4568,10 @@
       document.getElementById('emp-dept').value = emp.dept;
       document.getElementById('emp-pin').value = emp.pin || '';
       document.getElementById('emp-birth').value = emp.fechaNacimiento || '';
+      document.getElementById('emp-ingreso').value = emp.fechaIngreso || '';
+      document.getElementById('emp-rfc').value = emp.rfc || '';
+      document.getElementById('emp-curp').value = emp.curp || '';
+      document.getElementById('emp-nss').value = emp.nss || '';
       const isAdminCheck = document.getElementById('emp-is-admin');
       if (isAdminCheck) isAdminCheck.checked = emp.isAdmin === true;
       document.getElementById('emp-photo-base64').value = emp.photo || '';
