@@ -1,35 +1,400 @@
-{
-  "rules": {
-    "admins": {
-      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
-      ".write": false
-    },
-    "secretos": {
-      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
-      ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
-    },
-    "empleados": {
-      ".read": "auth != null",
-      ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
-    },
-    "historial": {
-      ".read": "auth != null",
-      ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
-    },
-    "empresa_config": {
-      ".read": "auth != null",
-      ".write": "auth != null && root.child('admins').child(auth.uid).val() === true",
-      "password": {
-        ".read": "auth != null"
-      }
-    },
-    "reportes": {
-      ".read": "auth != null && root.child('admins').child(auth.uid).val() === true",
-      ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
-    },
-    "dias_festivos": {
-      ".read": "auth != null",
-      ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gestión de Días Festivos - Panel Admin</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --primary: #1d4ed8;
+      --primary-hover: #1e40af;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --border: #d1d5db;
+      --success-bg: #dcfce7;
+      --success-text: #166534;
+      --error-bg: #fee2e2;
+      --error-text: #991b1b;
     }
-  }
-}
+
+    * {
+      box-sizing: border-box;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      padding: 24px;
+      background-color: var(--bg);
+      color: var(--text);
+    }
+
+    .contenedor-festivos {
+      max-width: 680px;
+      margin: 0 auto 24px auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+    }
+
+    h2, h3 {
+      margin: 0 0 6px 0;
+    }
+
+    .subtitulo {
+      margin: 0 0 20px 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .campo {
+      margin-bottom: 16px;
+    }
+
+    label {
+      display: block;
+      font-weight: 600;
+      font-size: 0.9rem;
+      margin-bottom: 6px;
+    }
+
+    input[type="date"],
+    input[type="text"],
+    select {
+      width: 100%;
+      padding: 10px 12px;
+      font-size: 0.95rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background-color: #fff;
+      color: var(--text);
+    }
+
+    input:focus,
+    select:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.15);
+    }
+
+    .ayuda {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 4px;
+      display: block;
+    }
+
+    .btn-primario {
+      width: 100%;
+      padding: 12px 16px;
+      font-size: 1rem;
+      font-weight: 600;
+      color: #ffffff;
+      background-color: var(--primary);
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background-color 0.2s ease;
+    }
+
+    .btn-primario:hover:not(:disabled) {
+      background-color: var(--primary-hover);
+    }
+
+    .btn-primario:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+
+    .btn-eliminar {
+      padding: 6px 10px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: #fff;
+      background-color: var(--danger);
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .btn-eliminar:hover {
+      background-color: var(--danger-hover);
+    }
+
+    .estado {
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      display: none;
+    }
+
+    .estado.exito {
+      display: block;
+      background-color: var(--success-bg);
+      color: var(--success-text);
+    }
+
+    .estado.error {
+      display: block;
+      background-color: var(--error-bg);
+      color: var(--error-text);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 14px;
+      font-size: 0.9rem;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      background-color: #f9fafb;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .vacio {
+      text-align: center;
+      color: var(--muted);
+      padding: 20px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- SECCIÓN 1: FORMULARIO PARA AGREGAR DÍA FESTIVO -->
+  <section class="contenedor-festivos" id="moduloFestivosAdmin">
+    <h2>Asignar Día Festivo a Todos los Empleados</h2>
+    <p class="subtitulo">Aplica automáticamente a toda la plantilla activa y futuros ingresos.</p>
+
+    <form id="formFestivoGlobal" onsubmit="guardarDiaFestivo(event)">
+      <div class="campo">
+        <label for="plantillaFestivoLFT">Plantilla rápida (Ley Federal del Trabajo - México)</label>
+        <select id="plantillaFestivoLFT" onchange="aplicarPlantillaFestivo()">
+          <option value="">-- Seleccionar día oficial o escribir manual --</option>
+          <option value="Año Nuevo (Art. 74 LFT)">1 de enero — Año Nuevo</option>
+          <option value="Día de la Constitución (Art. 74 LFT)">Primer lunes de febrero — Día de la Constitución</option>
+          <option value="Natalicio de Benito Juárez (Art. 74 LFT)">Tercer lunes de marzo — Natalicio de Benito Juárez</option>
+          <option value="Día del Trabajo (Art. 74 LFT)">1 de mayo — Día del Trabajo</option>
+          <option value="Día de la Independencia (Art. 74 LFT)">16 de septiembre — Día de la Independencia</option>
+          <option value="Transmisión del Poder Ejecutivo Federal (Art. 74 LFT)">1 de octubre (cada 6 años) — Transmisión Poder Ejecutivo</option>
+          <option value="Revolución Mexicana (Art. 74 LFT)">Tercer lunes de noviembre — Revolución Mexicana</option>
+          <option value="Navidad (Art. 74 LFT)">25 de diciembre — Navidad</option>
+        </select>
+        <span class="ayuda">Al elegir una opción se rellena el motivo; selecciona la fecha exacta en el calendario.</span>
+      </div>
+
+      <div class="campo">
+        <label for="fechaFestivo">Fecha del día festivo</label>
+        <input type="date" id="fechaFestivo" required />
+      </div>
+
+      <div class="campo">
+        <label for="motivoFestivo">¿Por qué es festivo? (Motivo)</label>
+        <input
+          type="text"
+          id="motivoFestivo"
+          maxlength="120"
+          placeholder="Ej. Día de la Independencia / Aniversario de la empresa"
+          required
+        />
+      </div>
+
+      <button type="submit" class="btn-primario" id="btnGuardarFestivo">
+        Registrar Día Festivo para Todos
+      </button>
+    </form>
+
+    <div id="mensajeEstadoFestivo" class="estado" role="alert"></div>
+  </section>
+
+  <!-- SECCIÓN 2: LISTA DE DÍAS FESTIVOS REGISTRADOS -->
+  <section class="contenedor-festivos">
+    <h3>Días Festivos Registrados</h3>
+    <p class="subtitulo">Calendario de días inhábiles activos en el sistema.</p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Fecha</th>
+          <th>Motivo</th>
+          <th style="width: 100px;">Acción</th>
+        </tr>
+      </thead>
+      <tbody id="tablaFestivosBody">
+        <tr>
+          <td colspan="3" class="vacio">Cargando días festivos...</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!--
+    NOTA: Si ya tienes cargados los scripts de Firebase Auth y Database en tu panel principal,
+    elimina estos <script> del SDK y la inicialización de abajo, dejando solo las funciones.
+  -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+
+  <script>
+    const firebaseConfig = {
+      apiKey: "TU_API_KEY",
+      authDomain: "TU_PROYECTO.firebaseapp.com",
+      databaseURL: "https://TU_PROYECTO-default-rtdb.firebaseio.com",
+      projectId: "TU_PROYECTO",
+      storageBucket: "TU_PROYECTO.appspot.com",
+      messagingSenderId: "TU_SENDER_ID",
+      appId: "TU_APP_ID"
+    };
+
+    if (!firebase.apps.length) {
+      firebase.initializeApp(firebaseConfig);
+    }
+
+    const db = firebase.database();
+    const NODO_FESTIVOS = "dias_festivos";
+
+    function aplicarPlantillaFestivo() {
+      const select = document.getElementById("plantillaFestivoLFT");
+      const inputMotivo = document.getElementById("motivoFestivo");
+      if (select.value) {
+        inputMotivo.value = select.value;
+      }
+    }
+
+    function mostrarEstado(texto, tipo) {
+      const box = document.getElementById("mensajeEstadoFestivo");
+      box.textContent = texto;
+      box.className = tipo ? `estado ${tipo}` : "estado";
+    }
+
+    // Guardar día festivo global en /dias_festivos/{YYYY-MM-DD}
+    async function guardarDiaFestivo(event) {
+      event.preventDefault();
+
+      const fecha = document.getElementById("fechaFestivo").value;
+      const motivo = document.getElementById("motivoFestivo").value.trim();
+      const btn = document.getElementById("btnGuardarFestivo");
+
+      if (!fecha || !motivo) {
+        mostrarEstado("Por favor selecciona una fecha y escribe el motivo.", "error");
+        return;
+      }
+
+      const user = firebase.auth().currentUser;
+      if (!user) {
+        mostrarEstado("No hay una sesión de administrador activa en Firebase Auth.", "error");
+        return;
+      }
+
+      if (!confirm(`¿Registrar el ${fecha} (${motivo}) como día festivo para todos los empleados?`)) {
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = "Guardando...";
+      mostrarEstado("", "");
+
+      try {
+        await db.ref(`${NODO_FESTIVOS}/${fecha}`).set({
+          fecha: fecha,
+          motivo: motivo,
+          aplicaATodos: true,
+          creadoPorUid: user.uid,
+          actualizadoEn: new Date().toISOString()
+        });
+
+        mostrarEstado(`Listo: "${motivo}" (${fecha}) se aplicó a toda la plantilla.`, "exito");
+        document.getElementById("formFestivoGlobal").reset();
+      } catch (error) {
+        console.error("Error al guardar día festivo:", error);
+        mostrarEstado("No se pudo guardar. Verifica que tu usuario tenga permisos en /admins.", "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Registrar Día Festivo para Todos";
+      }
+    }
+
+    // Eliminar un día festivo registrado
+    async function eliminarDiaFestivo(fecha) {
+      if (!confirm(`¿Seguro que deseas eliminar el día festivo del ${fecha}?`)) {
+        return;
+      }
+
+      try {
+        await db.ref(`${NODO_FESTIVOS}/${fecha}`).remove();
+        mostrarEstado(`Se eliminó el día festivo del ${fecha}.`, "exito");
+      } catch (error) {
+        console.error("Error al eliminar:", error);
+        mostrarEstado("Error al eliminar el registro.", "error");
+      }
+    }
+
+    // Escuchar cambios en tiempo real para llenar la tabla
+    function iniciarEscuchaFestivos() {
+      const tbody = document.getElementById("tablaFestivosBody");
+
+      db.ref(NODO_FESTIVOS).orderByKey().on("value", (snapshot) => {
+        tbody.innerHTML = "";
+
+        if (!snapshot.exists()) {
+          tbody.innerHTML = `<tr><td colspan="3" class="vacio">Aún no hay días festivos registrados.</td></tr>`;
+          return;
+        }
+
+        const lista = [];
+        snapshot.forEach((child) => {
+          lista.push(child.val());
+        });
+
+        // Ordenar del más reciente al más antiguo
+        lista.reverse().forEach((item) => {
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td><strong>${item.fecha}</strong></td>
+            <td>${escapeHTML(item.motivo)}</td>
+            <td>
+              <button type="button" class="btn-eliminar" onclick="eliminarDiaFestivo('${item.fecha}')">
+                Eliminar
+              </button>
+            </td>
+          `;
+          tbody.appendChild(tr);
+        });
+      });
+    }
+
+    function escapeHTML(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    // Inicia la lectura en cuanto el usuario esté autenticado
+    firebase.auth().onAuthStateChanged((user) => {
+      if (user) {
+        iniciarEscuchaFestivos();
+      } else {
+        document.getElementById("tablaFestivosBody").innerHTML =
+          `<tr><td colspan="3" class="vacio">Inicia sesión como administrador para ver los días festivos.</td></tr>`;
+      }
+    });
+  </script>
+</body>
+</html>
