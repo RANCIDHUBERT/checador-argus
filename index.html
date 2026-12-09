@@ -3133,10 +3133,35 @@
         const qrDataUrl = generarDataUrlQR(qrPayload, 148);
         const qrSizeMm = 20;
 
+        // ---- Marca de agua institucional en todas las páginas ----
+        const dibujarMarcaAgua = () => {
+          try {
+            doc.saveGraphicsState();
+            if (typeof doc.GState === 'function') {
+              doc.setGState(new doc.GState({ opacity: 0.085 }));
+            }
+            const cx = W / 2;
+            const cy = H / 2 + 4;
+            const rot = -22;
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(34);
+            doc.setTextColor(120, 130, 145);
+            doc.text('HUBERT CHECKING PRO', cx, cy, { align: 'center', angle: rot });
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(13);
+            doc.setTextColor(135, 145, 160);
+            doc.text('UN PRODUCTO DE HUBERT TECH LAB', cx, cy + 9, { align: 'center', angle: rot });
+            doc.restoreGraphicsState();
+          } catch (eWm) {
+            console.warn('No se pudo dibujar marca de agua:', eWm);
+          }
+        };
+
         // ---- Pie en todas las páginas ----
         const total = doc.getNumberOfPages();
         for (let i = 1; i <= total; i++) {
           doc.setPage(i);
+          dibujarMarcaAgua();
           if (qrDataUrl) {
             const qrX = W - M - qrSizeMm;
             const qrY = H - M - qrSizeMm - 4;
