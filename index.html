@@ -5317,9 +5317,16 @@
 
     async function guardarEmpleado(e) {
       e.preventDefault();
+      const btnSave = document.getElementById('btn-save-emp');
+      if (btnSave && btnSave.dataset.saving === '1') return;
       if (!verificarAdminFirebase()) return;
       if (esperarDatosSeguros()) return;
-      const editIdx = parseInt(document.getElementById('emp-edit-index').value);
+      if (btnSave) {
+        btnSave.dataset.saving = '1';
+        btnSave.disabled = true;
+      }
+      try {
+      const editIdx = parseInt(document.getElementById('emp-edit-index').value, 10);
       const idVal = document.getElementById('emp-id').value.trim();
       const nameVal = document.getElementById('emp-name').value.trim();
       const deptVal = document.getElementById('emp-dept').value.trim();
@@ -5442,6 +5449,12 @@
       renderHoursTable();
       resetFormEmpleado();
       if (selectedEmployeeId) onSelectEmployee();
+      } finally {
+        if (btnSave) {
+          btnSave.dataset.saving = '0';
+          btnSave.disabled = false;
+        }
+      }
     }
 
     function editarEmpleado(index) {
