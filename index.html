@@ -2010,30 +2010,39 @@
         try {
           const val = snapshot.val();
           if (val) {
-            const mapaUnico = new Map();
-            Object.entries(val)
-              .filter(([k, v]) => v && typeof v === 'object')
-              .forEach(([k, v]) => {
-                const idLimpio = v.id != null ? String(v.id).trim() : '';
-                const empNorm = Object.assign({}, v, {
-                  _key: k,
-                  id: idLimpio,
-                  pin: v.pin != null ? String(v.pin) : v.pin,
-                  isAdmin: v.isAdmin === true
-                });
-                aplicarSecretosA(empNorm, k);
-                empNorm.registeredDeviceTokens = obtenerEquiposAutorizados(empNorm);
-                empNorm.registeredDeviceToken = empNorm.registeredDeviceTokens[0] || null;
+          const mapaUnico = new Map();
 
-                const claveCanon = idLimpio
-                  ? idLimpio.toLowerCase().replace(/[^a-z0-9]/g, '_')
-                  : k;
-                const previo = mapaUnico.get(claveCanon);
-                if (!previo || k === claveCanonicaEmpleado(idLimpio)) {
-                  mapaUnico.set(claveCanon, empNorm);
-                }
-              });
-            empleados = Array.from(mapaUnico.values());
+Object.entries(val)
+  .filter(([, v]) => v && typeof v === 'object')
+  .forEach(([k, v]) => {
+    const idLimpio = v.id != null ? String(v.id).trim() : '';
+    const empNorm = Object.assign({}, v, {
+      _key: k,
+      id: idLimpio,
+      pin: v.pin != null ? String(v.pin) : v.pin,
+      isAdmin: v.isAdmin === true
+    });
+    aplicarSecretosA(empNorm, k);
+    empNorm.registeredDeviceTokens = obtenerEquiposAutorizados(empNorm);
+    empNorm.registeredDeviceToken = empNorm.registeredDeviceTokens[0] || null;
+
+    const claveCanon = idLimpio
+      ? claveCanonicaEmpleado(idLimpio)
+      : `${String(v.name || '').trim().toLowerCase()}_${String(v.birthDate || '').trim()}`;
+
+    const previo = mapaUnico.get(claveCanon);
+    if (!previo) {
+      mapaUnico.set(claveCanon, empNorm);
+    } else {
+      const esCanonActual = k === claveCanonicaEmpleado(idLimpio);
+      const esCanonPrevio = previo._key === claveCanonicaEmpleado(previo.id);
+      if (esCanonActual && !esCanonPrevio) {
+        mapaUnico.set(claveCanon, empNorm);
+      }
+    }
+  });
+
+empleados = Array.from(mapaUnico.values());
             guardarEmpleadosLocal();
           } else {
             empleados = [];
